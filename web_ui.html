@@ -8,7 +8,7 @@
   :root{--bg:#0f172a;--card:#1e293b;--bor:#334155;--tx:#e2e8f0;--mu:#94a3b8;--ac:#38bdf8;--gr:#4ade80;--rd:#f87171;--ye:#fbbf24}
   *{margin:0;padding:0;box-sizing:border-box}
   body{font-family:-apple-system,sans-serif;background:var(--bg);color:var(--tx);min-height:100vh}
-  .ct{max-width:980px;margin:0 auto;padding:24px 16px}
+  .ct{max-width:1380px;margin:0 auto;padding:24px 16px}
   h1{font-size:1.5rem;margin-bottom:8px}
   h1 span{font-size:.9rem;color:var(--mu);font-weight:400}
   .panel{background:var(--card);border:1px solid var(--bor);border-radius:10px;padding:16px;margin-bottom:16px}
@@ -40,6 +40,16 @@
   .prog-text{font-size:.8rem;color:var(--mu);margin-top:4px}
   .result-box{display:flex;flex-wrap:wrap;gap:12px}
   .result-box>*{flex:1;min-width:250px}
+  .tactical-layout{display:grid;grid-template-columns:minmax(0,2fr) minmax(320px,1fr);gap:14px;margin:14px 0}
+  .replay-card,.tactical-card{background:#0b1220;border:1px solid var(--bor);border-radius:10px;padding:12px}
+  .replay-card video{width:100%;display:block;background:#000}
+  .tactical-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+  .stance-badge{font-size:1.25rem;font-weight:800;padding:6px 12px;border-radius:8px;border:2px solid var(--ye);color:var(--ye)}
+  .stance-badge.frontback{border-color:#a78bfa;color:#c4b5fd}.stance-badge.side{border-color:#f59e0b;color:#fbbf24}
+  .tactical-court{width:100%;height:250px;background:#07111f;border:1px solid var(--bor)}
+  .stance-bars{margin:10px 0}.stance-row{display:grid;grid-template-columns:70px 1fr 45px;gap:8px;align-items:center;font-size:.78rem;margin:5px 0}.stance-track{height:8px;background:#1e293b;border-radius:5px;overflow:hidden}.stance-fill{height:100%;transition:width .2s}.fill-front{background:#8b5cf6}.fill-side{background:#f59e0b}
+  .metric-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.metric{background:#111b2e;border-radius:7px;padding:8px}.metric .ml{font-size:.68rem;color:var(--mu)}.metric .mv{font-size:1rem;font-weight:700;margin-top:2px}
+  .timeline-wrap{background:#0b1220;border:1px solid var(--bor);border-radius:10px;padding:10px;margin-bottom:14px}.timeline-wrap canvas{width:100%;height:70px;cursor:pointer;background:#07111f}
   img,video{max-width:100%;border-radius:6px}
   .hidden{display:none !important}
   .dot{width:8px;height:8px;border-radius:50%;display:inline-block}
@@ -52,7 +62,7 @@
   .step .sdot{width:10px;height:10px;border-radius:50%;flex-shrink:0;background:var(--bor)}
   .step .sdot.done{background:var(--ac)}
   .step .sdot.cur{background:var(--ye)}
-  @media(max-width:760px){.video-columns{grid-template-columns:1fr}.steps{flex-wrap:wrap}.step-pill{min-width:45%}}
+  @media(max-width:900px){.tactical-layout{grid-template-columns:1fr}.video-columns{grid-template-columns:1fr}.steps{flex-wrap:wrap}.step-pill{min-width:45%}}
 </style>
 </head>
 <body>
@@ -165,6 +175,35 @@
       <span id="clip-status" style="font-size:.8rem;color:var(--mu);margin-left:8px"></span>
     </div>
     <div id="clip-list" style="margin-bottom:12px;font-size:.85rem"></div>
+    <div class="tactical-layout" id="tactical-layout">
+      <div class="replay-card">
+        <div style="font-size:.8rem;color:var(--mu);margin-bottom:6px">战术回放</div>
+        <video id="rvideo" controls></video>
+      </div>
+      <div class="tactical-card">
+        <div class="tactical-head">
+          <select id="team-pair" onchange="changeTacticalPair()"></select>
+          <div id="stance-badge" class="stance-badge">等待数据</div>
+        </div>
+        <canvas id="tactical-court" class="tactical-court" width="300" height="420"></canvas>
+        <div class="stance-bars">
+          <div class="stance-row"><span>前后站</span><div class="stance-track"><div id="front-fill" class="stance-fill fill-front"></div></div><b id="front-pct">0%</b></div>
+          <div class="stance-row"><span>左右站</span><div class="stance-track"><div id="side-fill" class="stance-fill fill-side"></div></div><b id="side-pct">0%</b></div>
+        </div>
+        <div class="metric-grid">
+          <div class="metric"><div class="ml">焦点 A 跑动</div><div id="metric-dist-a" class="mv">0.0 m</div></div>
+          <div class="metric"><div class="ml">焦点 B 跑动</div><div id="metric-dist-b" class="mv">0.0 m</div></div>
+          <div class="metric"><div class="ml">覆盖面积 A / B</div><div id="metric-area" class="mv">0.0 / 0.0 ㎡</div></div>
+          <div class="metric"><div class="ml">网前占比 A / B</div><div id="metric-net" class="mv">0% / 0%</div></div>
+          <div class="metric"><div class="ml">击球 / 站位切换</div><div id="metric-hits" class="mv">0 / 0</div></div>
+          <div class="metric"><div class="ml">本段最高球速（估算）</div><div id="metric-speed" class="mv">-- km/h</div></div>
+        </div>
+      </div>
+    </div>
+    <div class="timeline-wrap">
+      <div style="display:flex;justify-content:space-between;font-size:.75rem;color:var(--mu);margin-bottom:5px"><span>站位时间轴（点击可跳转）</span><span><i style="color:#8b5cf6">■</i> 前后站　<i style="color:#f59e0b">■</i> 左右站　│ 击球</span></div>
+      <canvas id="tactical-timeline" width="1200" height="70"></canvas>
+    </div>
     <div id="heatmap-controls" class="selection hidden">
       <div style="font-weight:600;margin-bottom:6px">选择要叠加的焦点</div>
       <div id="focus-checks" style="display:flex;gap:12px;flex-wrap:wrap"></div>
@@ -174,7 +213,6 @@
       <span id="heatmap-status" style="font-size:.8rem;color:var(--mu)"></span>
     </div>
     <div class="result-box">
-      <div><div style="font-size:.8rem;color:var(--mu);margin-bottom:4px">标注视频</div><video id="rvideo" controls></video></div>
       <div><div style="font-size:.8rem;color:var(--mu);margin-bottom:4px">焦点热力图</div><img id="rheat" alt="热力图"></div>
       <div><div style="font-size:.8rem;color:var(--mu);margin-bottom:4px">位置散点图</div><img id="rscatter" alt="散点图"></div>
     </div>
@@ -184,6 +222,8 @@
 <script>
 // ── State ──
 var selVideo = null, clicks = [], annoImg = null, sx = 1, sy = 1;
+var tacticalData = {records:[], snapshots:[], pairs:[], fps:30, result:null};
+var tacticalAnimation = null;
 
 // ── Load videos ──
 function formatDuration(seconds) {
@@ -494,6 +534,7 @@ function showResults(r) {
   }
   if (r.heatmap) document.getElementById('rheat').src = r.heatmap+'?'+Date.now();
   if (r.scatter) document.getElementById('rscatter').src = r.scatter+'?'+Date.now();
+  loadTacticalResult(r);
   var controls = document.getElementById('heatmap-controls');
   var focusHtml = '';
   if (r.focuses && r.focuses.length) {
@@ -515,6 +556,143 @@ function showResults(r) {
     document.getElementById('rally-info').textContent = '';
     document.getElementById('btn-clip').disabled = true;
   }
+}
+
+// ── Dynamic tactical replay ──
+function loadTacticalResult(result) {
+  tacticalData = {records:[], snapshots:[], pairs:[], fps:result.fps||30, result:result};
+  var focusMap = {};
+  (result.focuses||[]).forEach(function(f){focusMap[f.id]=f.label;});
+  var ids = (result.focuses||[]).map(function(f){return f.id;});
+  if (ids.length >= 4) tacticalData.pairs = [[ids[0],ids[1]],[ids[2],ids[3]]];
+  else if (ids.length >= 2) tacticalData.pairs = [[ids[0],ids[1]]];
+  var select=document.getElementById('team-pair'), html='';
+  tacticalData.pairs.forEach(function(pair,index){
+    html+='<option value="'+index+'">'+(focusMap[pair[0]]||pair[0])+' + '+(focusMap[pair[1]]||pair[1])+'</option>';
+  });
+  select.innerHTML=html||'<option>暂无双人组合</option>';
+  fetch(result.detections).then(function(r){return r.text()}).then(function(text){
+    tacticalData.records=text.split(/\r?\n/).filter(Boolean).map(function(line){return JSON.parse(line)});
+    buildTacticalAnalysis();
+  }).catch(function(e){document.getElementById('stance-badge').textContent='数据加载失败';});
+
+  var video=document.getElementById('rvideo');
+  video.ontimeupdate=updateTacticalReplay;
+  video.onloadedmetadata=function(){drawTacticalTimeline();updateTacticalReplay();};
+  video.onplay=function(){
+    function tick(){updateTacticalReplay();if(!video.paused&&!video.ended)tacticalAnimation=requestAnimationFrame(tick);}
+    cancelAnimationFrame(tacticalAnimation);tick();
+  };
+  video.onpause=function(){cancelAnimationFrame(tacticalAnimation);};
+  document.getElementById('tactical-timeline').onclick=function(e){
+    if(!video.duration)return;var r=this.getBoundingClientRect();video.currentTime=(e.clientX-r.left)/r.width*video.duration;updateTacticalReplay();
+  };
+}
+
+function changeTacticalPair(){buildTacticalAnalysis();}
+
+function playerPoint(record,slot){
+  var p=((record.players||{})[slot]||{}).court;
+  return p&&p.length>=2?[Number(p[0]),Number(p[1])]:null;
+}
+function pointDistance(a,b){return Math.hypot(a[0]-b[0],a[1]-b[1]);}
+
+function buildTacticalAnalysis(){
+  if(!tacticalData.records.length||!tacticalData.pairs.length)return;
+  var pair=tacticalData.pairs[Number(document.getElementById('team-pair').value)||0];
+  if(!pair)return;
+  var prev=[null,null], dist=[0,0], grids=[new Set(),new Set()], net=[0,0], seen=[0,0];
+  var front=0,side=0,switches=0,hits=0,lastHit=-99,maxSpeed=0,stable=null,candidate=null,candidateCount=0;
+  var ballHistory=[], snapshots=[], fps=tacticalData.fps||30;
+  var corners=(tacticalData.result||{}).original_corners||[];
+  var widths=corners.length===4?[Math.abs(corners[1][0]-corners[0][0]),Math.abs(corners[2][0]-corners[3][0])]:[900,1400];
+  var metersPerPixel=6.1/Math.max(1,(widths[0]+widths[1])/2);
+  tacticalData.records.forEach(function(record){
+    var points=[playerPoint(record,pair[0]),playerPoint(record,pair[1])];
+    for(var i=0;i<2;i++) if(points[i]){
+      seen[i]++;
+      if(prev[i]){
+        var moved=pointDistance(points[i],prev[i]),dt=Math.max(1,(record.frame-(prev[i]._frame||record.frame-1)))/fps;
+        if(moved>=0.02&&moved/dt<=8)dist[i]+=moved;
+      }
+      points[i]._frame=record.frame;prev[i]=points[i];
+      grids[i].add(Math.floor(points[i][0]/0.5)+','+Math.floor(points[i][1]/0.5));
+      var far=pair[i].charAt(0)==='N';
+      if((far&&points[i][1]>3.35)||(!far&&points[i][1]<10.05))net[i]++;
+    }
+    if(points[0]&&points[1]){
+      var nx=Math.abs(points[0][0]-points[1][0])/6.1;
+      var ny=Math.abs(points[0][1]-points[1][1])/6.7;
+      var raw=ny>nx*0.85?'frontback':'side';
+      if(raw!==candidate){candidate=raw;candidateCount=1}else candidateCount++;
+      if(stable===null)stable=raw;
+      if(raw!==stable&&candidateCount>=4){stable=raw;switches++;}
+      if(stable==='frontback')front++;else side++;
+    }
+    var ball=(record.shuttlecock||{}).image;
+    var isHit=false;
+    if(ball){
+      var bp=[Number(ball[0]),Number(ball[1]),record.frame];ballHistory.push(bp);if(ballHistory.length>3)ballHistory.shift();
+      if(ballHistory.length>=3){
+        var a=ballHistory[0],b=ballHistory[1],c=ballHistory[2];
+        var v1=[b[0]-a[0],b[1]-a[1]],v2=[c[0]-b[0],c[1]-b[1]];
+        var n1=Math.hypot(v1[0],v1[1]),n2=Math.hypot(v2[0],v2[1]);
+        var cosine=n1&&n2?(v1[0]*v2[0]+v1[1]*v2[1])/(n1*n2):1;
+        if(cosine<0.25&&record.frame-lastHit>5){hits++;lastHit=record.frame;isHit=true;}
+        var gap=Math.max(1,c[2]-b[2]);maxSpeed=Math.max(maxSpeed,Math.min(350,n2*metersPerPixel*fps/gap*3.6));
+      }
+    }
+    var total=front+side;
+    var displayPoints=[points[0]||prev[0],points[1]||prev[1]];
+    snapshots.push({frame:record.frame,time:Number(record.time_sec||record.frame/fps),state:stable,points:displayPoints,
+      frontPct:total?front/total*100:0,sidePct:total?side/total*100:0,dist:[dist[0],dist[1]],
+      area:[grids[0].size*0.25,grids[1].size*0.25],net:[seen[0]?net[0]/seen[0]*100:0,seen[1]?net[1]/seen[1]*100:0],
+      hits:hits,switches:switches,maxSpeed:maxSpeed,isHit:isHit});
+  });
+  tacticalData.snapshots=snapshots;drawTacticalTimeline();updateTacticalReplay();
+}
+
+function nearestSnapshot(time){
+  var a=tacticalData.snapshots;if(!a.length)return null;var lo=0,hi=a.length-1;
+  while(lo<hi){var mid=Math.floor((lo+hi+1)/2);if(a[mid].time<=time)lo=mid;else hi=mid-1;}
+  return a[lo];
+}
+
+function updateTacticalReplay(){
+  var video=document.getElementById('rvideo'),s=nearestSnapshot(video.currentTime||0);if(!s)return;
+  var badge=document.getElementById('stance-badge');
+  badge.className='stance-badge '+(s.state==='frontback'?'frontback':'side');
+  badge.textContent=s.state==='frontback'?'前后站':'左右站';
+  document.getElementById('front-fill').style.width=s.frontPct.toFixed(1)+'%';
+  document.getElementById('side-fill').style.width=s.sidePct.toFixed(1)+'%';
+  document.getElementById('front-pct').textContent=Math.round(s.frontPct)+'%';
+  document.getElementById('side-pct').textContent=Math.round(s.sidePct)+'%';
+  document.getElementById('metric-dist-a').textContent=s.dist[0].toFixed(1)+' m';
+  document.getElementById('metric-dist-b').textContent=s.dist[1].toFixed(1)+' m';
+  document.getElementById('metric-area').textContent=s.area[0].toFixed(1)+' / '+s.area[1].toFixed(1)+' ㎡';
+  document.getElementById('metric-net').textContent=Math.round(s.net[0])+'% / '+Math.round(s.net[1])+'%';
+  document.getElementById('metric-hits').textContent=s.hits+' / '+s.switches;
+  document.getElementById('metric-speed').textContent=s.maxSpeed?('约 '+Math.round(s.maxSpeed)+' km/h'):'-- km/h';
+  drawTacticalCourt(s);drawTacticalTimeline(video.currentTime||0);
+}
+
+function drawTacticalCourt(snapshot){
+  var c=document.getElementById('tactical-court'),ctx=c.getContext('2d'),w=c.width,h=c.height,pad=18;
+  ctx.clearRect(0,0,w,h);ctx.fillStyle='#07111f';ctx.fillRect(0,0,w,h);ctx.strokeStyle='#64748b';ctx.lineWidth=2;
+  ctx.strokeRect(pad,pad,w-2*pad,h-2*pad);ctx.beginPath();ctx.moveTo(pad,h/2);ctx.lineTo(w-pad,h/2);ctx.stroke();
+  ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(w/2,pad);ctx.lineTo(w/2,h/2-55);ctx.moveTo(w/2,h/2+55);ctx.lineTo(w/2,h-pad);ctx.stroke();
+  function map(p){return [pad+p[0]/6.1*(w-2*pad),pad+p[1]/13.4*(h-2*pad)];}
+  var colors=['#d9f542','#22d3ee'],labels=['A','B'],mapped=[];
+  for(var i=0;i<2;i++)if(snapshot.points[i]){var q=map(snapshot.points[i]);mapped.push(q);ctx.fillStyle=colors[i];ctx.beginPath();ctx.arc(q[0],q[1],9,0,Math.PI*2);ctx.fill();ctx.fillStyle='#06101d';ctx.font='bold 12px sans-serif';ctx.textAlign='center';ctx.fillText(labels[i],q[0],q[1]+4);}
+  if(mapped.length===2){ctx.strokeStyle=snapshot.state==='frontback'?'#a78bfa':'#f59e0b';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(mapped[0][0],mapped[0][1]);ctx.lineTo(mapped[1][0],mapped[1][1]);ctx.stroke();}
+}
+
+function drawTacticalTimeline(currentTime){
+  var c=document.getElementById('tactical-timeline'),ctx=c.getContext('2d'),a=tacticalData.snapshots,video=document.getElementById('rvideo');
+  ctx.clearRect(0,0,c.width,c.height);ctx.fillStyle='#111827';ctx.fillRect(0,0,c.width,c.height);if(!a.length)return;
+  var duration=video.duration||a[a.length-1].time||1;
+  for(var i=0;i<a.length-1;i++){var x=a[i].time/duration*c.width,x2=a[i+1].time/duration*c.width;if(a[i+1].time-a[i].time>1)continue;ctx.fillStyle=a[i].state==='frontback'?'#8b5cf6':'#f59e0b';ctx.fillRect(x,18,Math.max(1,x2-x),30);if(a[i].isHit){ctx.fillStyle='#fff';ctx.fillRect(x,10,2,46);}}
+  if(currentTime!==undefined){var cursor=currentTime/duration*c.width;ctx.fillStyle='#38bdf8';ctx.fillRect(cursor-2,5,4,58);}
 }
 
 function selectAllFocuses(checked) {

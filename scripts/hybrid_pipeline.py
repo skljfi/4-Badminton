@@ -144,7 +144,9 @@ def main():
                       "--template-path", str(proxy_template), "--output-dir", str(players_dir),
                       "--analysis-mode", "players", "--detections-name", "players.jsonl",
                       "--write-video", "true", "--pose-family", "yolo-pose",
-                      "--yolo-pose-model", args.pose_model, "--language", args.language] + common
+                      "--yolo-pose-model", args.pose_model, "--language", args.language,
+                      "--player-stats", "false", "--court-trajectory", "false",
+                      "--player-trajectories", "false", "--pose-roi", "false"] + common
     shuttle_command = [python, str(ROOT / "main.py"), "--video-path", str(video),
                        "--template-path", str(template), "--output-dir", str(shuttle_dir),
                        "--analysis-mode", "shuttle", "--detections-name", "shuttle.jsonl",

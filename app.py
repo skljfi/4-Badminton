@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Good-Badminton Web 前端"""
 
-import os, sys, json, time, subprocess, shutil, re, unicodedata
+import os, sys, json, time, subprocess, shutil, re, unicodedata, ast
 from pathlib import Path
 from flask import Flask, request, jsonify, send_file
 from badminton_analysis.runtime import find_executable, h264_encode_args, preferred_h264_encoder, python_executable
@@ -129,10 +129,12 @@ def _result_payload(video_path):
             rally_count = len(json.load(handle).get('rallies', []))
     except (OSError, ValueError, TypeError):
         pass
+    metadata = {}
     match_format = {}
     try:
         with open(save_dir / 'metadata.json', encoding='utf-8') as handle:
-            match_format = json.load(handle).get('match_format', {})
+            metadata = json.load(handle)
+            match_format = metadata.get('match_format', {})
     except (OSError, ValueError, TypeError):
         pass
     focus_counts = {'N0': 0, 'N1': 0, 'F0': 0, 'F1': 0}
@@ -149,6 +151,12 @@ def _result_payload(video_path):
     active = list(('N0', 'N1', 'F0', 'F1')) if len(present) >= 3 else present
     focuses = [{'id': slot, 'label': f'焦点 {index}', 'samples': focus_counts[slot]}
                for index, slot in enumerate(active, 1)]
+    original_corners = None
+    try:
+        with open(save_dir / 'court_annotations.txt', encoding='utf-8-sig') as handle:
+            original_corners = ast.literal_eval(handle.readline().split('=', 1)[1])
+    except (OSError, ValueError, SyntaxError, IndexError):
+        pass
     return {
         'video_name': stem,
         'output_video': f'/api/output/{stem}/detect_{stem}.mp4',
@@ -159,6 +167,9 @@ def _result_payload(video_path):
         'rally_count': rally_count,
         'match_format': match_format,
         'focuses': focuses,
+        'fps': metadata.get('video', {}).get('fps', 30),
+        'court': metadata.get('court', {}),
+        'original_corners': original_corners,
     }
 
 

@@ -16,6 +16,7 @@
 - `badminton_analysis/court/detector.py`（修改部分）
 - `badminton_analysis/media/video_audio.py`（修改部分）
 - `badminton_analysis/system.py`（修改部分）
+- 本仓库其余新增的安装脚本、测试、运行时辅助模块和可视化模块
 
 ## 条款摘要
 

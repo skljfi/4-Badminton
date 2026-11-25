@@ -14,15 +14,11 @@
 import json, os, subprocess, sys, tempfile
 from pathlib import Path
 
+from badminton_analysis.runtime import h264_encode_args, require_executable
+
 
 def find_ffmpeg():
-    for path in [os.path.expanduser("~/.local/bin/ffmpeg"), "ffmpeg"]:
-        try:
-            subprocess.run([path, "-version"], capture_output=True, timeout=5)
-            return path
-        except Exception:
-            continue
-    raise RuntimeError("ffmpeg not found")
+    return require_executable('ffmpeg')
 
 
 def clip_clips(video_path, rallies, output_dir, fps, padding_sec=1.0):
@@ -39,8 +35,7 @@ def clip_clips(video_path, rallies, output_dir, fps, padding_sec=1.0):
 
         subprocess.run([
             ffmpeg, "-y", "-ss", str(start), "-i", video_path,
-            "-t", str(duration), "-c:v", "libx264", "-preset", "fast",
-            "-crf", "23", "-movflags", "+faststart", out_path,
+            "-t", str(duration), *h264_encode_args(23), "-movflags", "+faststart", out_path,
         ], capture_output=True)
 
         if os.path.exists(out_path) and os.path.getsize(out_path) > 0:
@@ -64,8 +59,7 @@ def clip_highlights(video_path, rallies, output_dir, fps, padding_sec=2.0):
             clip_path = os.path.join(tmp, f"clip_{i:04d}.mp4")
             subprocess.run([
                 ffmpeg, "-y", "-ss", str(start), "-i", video_path,
-                "-t", str(end - start), "-c:v", "libx264", "-preset", "fast",
-                "-crf", "23", clip_path,
+                "-t", str(end - start), *h264_encode_args(23), clip_path,
             ], capture_output=True)
             if os.path.exists(clip_path):
                 clips.append(clip_path)
@@ -83,8 +77,7 @@ def clip_highlights(video_path, rallies, output_dir, fps, padding_sec=2.0):
         output_path = os.path.join(output_dir, "highlights.mp4")
         subprocess.run([
             ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", concat_list,
-            "-c:v", "libx264", "-preset", "fast", "-crf", "23",
-            "-movflags", "+faststart", output_path,
+            *h264_encode_args(23), "-movflags", "+faststart", output_path,
         ], capture_output=True)
 
         if os.path.exists(output_path):

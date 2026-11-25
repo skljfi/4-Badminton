@@ -7,12 +7,14 @@ import time
 import cv2
 from moviepy.editor import VideoFileClip
 
+from ..runtime import find_executable, require_executable
+
 
 def has_audio_track(video_path):
     try:
         result = subprocess.run(
             [
-                "ffprobe",
+                find_executable("ffprobe") or "ffprobe",
                 "-v",
                 "quiet",
                 "-print_format",
@@ -44,6 +46,7 @@ def has_audio_track(video_path):
 def process_video_with_audio(video_path, temp_video_path, output_path, save_dir):
     try:
         print("\nProcessing video audio...")
+        ffmpeg = require_executable("ffmpeg")
 
         if not has_audio_track(video_path):
             print("No audio track detected; exporting video without audio.")
@@ -58,7 +61,7 @@ def process_video_with_audio(video_path, temp_video_path, output_path, save_dir)
         try:
             subprocess.call(
                 [
-                    "ffmpeg",
+                    ffmpeg,
                     "-y",
                     "-i",
                     temp_video_path,
@@ -78,7 +81,7 @@ def process_video_with_audio(video_path, temp_video_path, output_path, save_dir)
 
         result = subprocess.run(
             [
-                "ffmpeg",
+                ffmpeg,
                 "-y",
                 "-i",
                 temp_for_audio,

@@ -131,15 +131,46 @@ class PlayerPoseVisualizer:
                 print(f"Drawing skeleton took {time.time() - t0:.2f} sec")
 
         t0 = time.time()
-        for position in ["upper", "lower"]:
-            if player_tracker.players[position] is None:
+        occupied_labels = []
+        for position, player in player_tracker.players.items():
+            if player is None:
                 continue
 
-            color = (0, 255, 255) if position == "upper" else (255, 0, 255)
-            cv2.circle(frame, tuple(map(int, player_tracker.players[position])), 5, color, -1, cv2.LINE_AA)
+            color = getattr(player_tracker, "SLOT_COLORS", {}).get(position, (255, 255, 255))
+            point = tuple(map(int, player))
+            cv2.circle(frame, point, 6, color, -1, cv2.LINE_AA)
+            label = player_tracker.get_focus_label(position) if hasattr(player_tracker, 'get_focus_label') else position
+            # Put a high-contrast label above the feet/centroid so trajectories
+            # cannot cover it. Scale with output resolution.
+            font_scale = max(0.65, frame.shape[1] / 1600.0)
+            thickness = max(2, int(frame.shape[1] / 900))
+            (text_w, text_h), baseline = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX,
+                                                         font_scale, thickness)
+            label_x = max(4, min(frame.shape[1] - text_w - 8, point[0] - text_w // 2))
+            label_y = max(text_h + 8, point[1] - max(48, int(frame.shape[0] * 0.10)))
+            box = [label_x - 5, label_y - text_h - 5,
+                   label_x + text_w + 5, label_y + baseline + 5]
+            # When partners overlap in the camera view, stack their labels
+            # instead of drawing unreadable text on top of each other.
+            for _ in range(4):
+                overlaps = any(not (box[2] < other[0] or box[0] > other[2]
+                                    or box[3] < other[1] or box[1] > other[3])
+                               for other in occupied_labels)
+                if not overlaps:
+                    break
+                label_y = max(text_h + 8, label_y - text_h - baseline - 12)
+                box = [label_x - 5, label_y - text_h - 5,
+                       label_x + text_w + 5, label_y + baseline + 5]
+            occupied_labels.append(box)
+            overlay = frame.copy()
+            cv2.rectangle(overlay, (box[0], box[1]), (box[2], box[3]), (0, 0, 0), -1)
+            cv2.addWeighted(overlay, 0.68, frame, 0.32, 0, frame)
+            cv2.rectangle(frame, (box[0], box[1]), (box[2], box[3]), color, 2)
+            cv2.putText(frame, label, (label_x, label_y), cv2.FONT_HERSHEY_SIMPLEX,
+                        font_scale, (255, 255, 255), thickness, cv2.LINE_AA)
 
             if self.show_player_trajectories:
-                history = list(player_tracker.history[position])
+                history = list(player_tracker.history.get(position, []))
                 for i, pos in enumerate(history):
                     if pos is None:
                         continue

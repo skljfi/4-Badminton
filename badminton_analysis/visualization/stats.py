@@ -51,6 +51,9 @@ class StatsVisualizer:
                 'avg_speed': '平均速度',
                 'max_speed': '最大速度',
                 'total_distance': '总距离',
+                'players': '球员',
+                'singles': '单打',
+                'doubles': '双打',
                 'unit_speed': '米/秒',
                 'unit_distance': '米'
             },
@@ -66,6 +69,9 @@ class StatsVisualizer:
                 'avg_speed': 'Avg Speed',
                 'max_speed': 'Max Speed',
                 'total_distance': 'Total Distance',
+                'players': 'Players',
+                'singles': 'Singles',
+                'doubles': 'Doubles',
                 'unit_speed': 'm/s',
                 'unit_distance': 'm'
             }
@@ -166,6 +172,12 @@ class StatsVisualizer:
         text_items = []
         rally_text = f"{self.texts[self.language]['rally']}: {rally_count}"
         text_items.append((rally_text, (self.margin, rally_pos_y), self.font_scale*1.5, (0, 165, 255), self.thickness+2))
+        meta = movement_stats.get('_meta', {})
+        game_type = meta.get('type', 'unknown')
+        type_label = self.texts[self.language].get(game_type, game_type)
+        count_text = f"{self.texts[self.language]['players']}: {meta.get('player_count', 0)} ({type_label})"
+        text_items.append((count_text, (self.margin, rally_pos_y + self.line_height * 2),
+                           self.font_scale, (255, 255, 255), self.thickness))
         
         # 绘制上半场球员统计
         self._draw_player_panel(frame, self.texts[self.language]['upper_player'], movement_stats.get('upper', {}), 

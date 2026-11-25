@@ -168,10 +168,16 @@ class CourtTrajectoryVisualizer:
             doubles_width = 6.10  # 双打场地宽度
             court_length = 13.40  # 场地长度
             
-            # 绘制球员轨迹（合并上下方球员的逻辑）
-            for position, color in [('upper', (0, 255, 255)), ('lower', (255, 0, 255))]:
+            # Draw every active player slot; legacy upper/lower keys are also
+            # accepted for old detection files.
+            colors = {
+                'N0': (0, 255, 255), 'N1': (0, 190, 255),
+                'F0': (255, 0, 255), 'F1': (210, 80, 255),
+                'upper': (0, 255, 255), 'lower': (255, 0, 255),
+            }
+            for position, history in court_history.items():
+                color = colors.get(position, (255, 255, 255))
                 if position in court_history:
-                    history = court_history[position]
                     # 将deque转换为列表以便处理
                     history_list = list(history)
                     

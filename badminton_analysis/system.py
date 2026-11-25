@@ -1,9 +1,11 @@
 ﻿import os
-import tempfile
+from pathlib import Path
 from tkinter import filedialog
 import tkinter as tk
 import time
 import argparse
+import ast
+import json
 
 
 def load_runtime_dependencies():
@@ -13,7 +15,10 @@ def load_runtime_dependencies():
     global PlayerPoseVisualizer, StatsVisualizer, RTMPoseProcessor, YOLOPoseProcessor, vap
     global JsonlDetectionWriter, write_json, SCHEMA_VERSION
 
-    yolo_config_dir = os.path.join(tempfile.gettempdir(), "good-badminton-ultralytics")
+    project_root = Path(__file__).resolve().parents[1]
+    yolo_config_dir = os.environ.get(
+        "YOLO_CONFIG_DIR", str(project_root / ".runtime" / "ultralytics")
+    )
     os.makedirs(yolo_config_dir, exist_ok=True)
     os.environ.setdefault("YOLO_CONFIG_DIR", yolo_config_dir)
 
@@ -66,7 +71,9 @@ class BadmintonAnalysisSystem:
                  save_images=False, language='zh', output_dir=None,
                  ball_model_path='weights/yolo11s-ball.pt', template_path=None,
                  pose_mode='balanced', pose_family='rtmpose',
-                 yolo_pose_model='yolo11n-pose.pt', show_pose_roi=True):
+                 yolo_pose_model='yolo11n-pose.pt', show_pose_roi=True,
+                 analysis_mode='full', detections_filename='detections.jsonl',
+                 write_video=True):
         self.video_path = video_path
         self.show_display = show_display
         self.language = language
@@ -76,6 +83,9 @@ class BadmintonAnalysisSystem:
         self.pose_family = pose_family
         self.yolo_pose_model = yolo_pose_model
         self.show_pose_roi = show_pose_roi
+        self.analysis_mode = analysis_mode
+        self.write_video = write_video
+        self.detections_filename = detections_filename
 
 
         self.show_skeletons = show_skeletons
@@ -91,18 +101,20 @@ class BadmintonAnalysisSystem:
                 f"Input video not found: {self.video_path}\n"
                 "Pass a valid video file with --video-path."
             )
-        if not os.path.exists(self.ball_model_path):
+        if self.analysis_mode != 'players' and not os.path.exists(self.ball_model_path):
             raise FileNotFoundError(
                 f"Ball detection model not found: {self.ball_model_path}\n"
                 "Download or train a YOLO shuttlecock model and place it at "
                 "weights/yolo11s-ball.pt, or pass its path with --ball-model."
             )
         
-        if self.pose_family == 'yolo-pose':
-            self.rtmpose_processor = YOLOPoseProcessor(model_path=self.yolo_pose_model)
-        else:
-            self.rtmpose_processor = RTMPoseProcessor(mode=self.pose_mode, pose_family=self.pose_family)
-        self.yolo_ball_model = YOLO(self.ball_model_path)
+        self.rtmpose_processor = None
+        if self.analysis_mode != 'shuttle':
+            if self.pose_family == 'yolo-pose':
+                self.rtmpose_processor = YOLOPoseProcessor(model_path=self.yolo_pose_model)
+            else:
+                self.rtmpose_processor = RTMPoseProcessor(mode=self.pose_mode, pose_family=self.pose_family)
+        self.yolo_ball_model = YOLO(self.ball_model_path) if self.analysis_mode != 'players' else None
 
         self.last_stats_update_frame = 0
 
@@ -116,7 +128,7 @@ class BadmintonAnalysisSystem:
         
 
         self.metadata_path = os.path.join(self.save_dir, "metadata.json")
-        self.detections_path = os.path.join(self.save_dir, "detections.jsonl")
+        self.detections_path = os.path.join(self.save_dir, self.detections_filename)
         self.output_video_path = os.path.join(self.save_dir, f"detect_{self.video_name}.mp4")
         self.detection_writer = None
         
@@ -127,19 +139,23 @@ class BadmintonAnalysisSystem:
         self.end_time = None
         
 
-        self.shuttlecock_tracker = ShuttlecockTracker(
-            yolo_ball_model=self.yolo_ball_model,
-            trajectory_length=30,
-            show_trajectory=self.show_shuttlecock_trajectory,
-            show_performance_stats=False
-        )
+        self.shuttlecock_tracker = None
+        if self.analysis_mode != 'players':
+            self.shuttlecock_tracker = ShuttlecockTracker(
+                yolo_ball_model=self.yolo_ball_model,
+                trajectory_length=30,
+                show_trajectory=self.show_shuttlecock_trajectory,
+                show_performance_stats=False
+            )
         
-        self.player_pose_visualizer = PlayerPoseVisualizer(
-            rtmpose_processor=self.rtmpose_processor,
-            show_skeletons=self.show_skeletons,
-            show_player_trajectories=self.show_player_trajectories,
-            show_performance_stats=False
-        )
+        self.player_pose_visualizer = None
+        if self.analysis_mode != 'shuttle':
+            self.player_pose_visualizer = PlayerPoseVisualizer(
+                rtmpose_processor=self.rtmpose_processor,
+                show_skeletons=self.show_skeletons,
+                show_player_trajectories=self.show_player_trajectories,
+                show_performance_stats=False
+            )
         
 
         self.court_trajectory_visualizer = CourtTrajectoryVisualizer()
@@ -186,7 +202,7 @@ class BadmintonAnalysisSystem:
 
         self.frame_width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         self.frame_height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        out = self._setup_video_writer(self.frame_width, self.frame_height, fps)
+        out = self._setup_video_writer(self.frame_width, self.frame_height, fps) if self.write_video else None
 
 
         corners, roi_corners, mid_height = self._setup_court_annotation(template_color)
@@ -198,16 +214,16 @@ class BadmintonAnalysisSystem:
         
 
         self.court_mapper = CourtMapper(corners)
-        self.player_pose_visualizer.court_mapper = self.court_mapper
-        self.player_tracker = PlayerTracker(corners=corners, threshold=mid_height, history_size=30,
-                                          detection_writer=self.detection_writer, fps=fps)
+        self.player_tracker = None
+        if self.player_pose_visualizer is not None:
+            self.player_pose_visualizer.court_mapper = self.court_mapper
+            self.player_tracker = PlayerTracker(corners=corners, threshold=mid_height, history_size=30,
+                                               detection_writer=self.detection_writer, fps=fps)
         
 
         self.stats_visualizer = StatsVisualizer(
-            frame_width=self.frame_width,
-            frame_height=self.frame_height,
-            language=self.language
-        )
+            frame_width=self.frame_width, frame_height=self.frame_height, language=self.language
+        ) if self.player_tracker is not None else None
         
         frame_count = 0
         detect_frame_count = 0
@@ -225,13 +241,22 @@ class BadmintonAnalysisSystem:
             self.rally_segments.append((self.rally_count, self._current_rally_start, frame_count))
 
         # 保存回合分段数据
+        match_format = self.player_tracker.get_match_format() if self.player_tracker is not None else {}
         rally_path = os.path.join(self.save_dir, "rally_segments.json")
         write_json(rally_path, {
             "fps": fps,
+            "match_format": match_format,
             "rallies": [{"id": r[0], "start_frame": r[1], "end_frame": r[2],
                          "start_sec": r[1]/fps, "end_sec": r[2]/fps}
                         for r in self.rally_segments],
         })
+        try:
+            with open(self.metadata_path, "r", encoding="utf-8") as metadata_file:
+                metadata = json.load(metadata_file)
+        except (OSError, ValueError):
+            metadata = {}
+        metadata["match_format"] = match_format
+        write_json(self.metadata_path, metadata)
 
         self.end_time = time.time()
         processing_time = self.end_time - self.start_time
@@ -258,6 +283,7 @@ class BadmintonAnalysisSystem:
             "models": {
                 "shuttlecock": self.ball_model_path,
             },
+            "analysis_mode": self.analysis_mode,
             "court": {
                 "template_path": template_path,
                 "corners": corners,
@@ -270,7 +296,7 @@ class BadmintonAnalysisSystem:
                 },
             },
             "outputs": {
-                "video": self.output_video_path,
+                "video": self.output_video_path if self.write_video else None,
                 "detections": self.detections_path,
             },
         }
@@ -298,17 +324,21 @@ class BadmintonAnalysisSystem:
             self.rally_count += 1
             self._current_rally_start = frame_count
 
-            self.player_tracker.start_new_rally()
+            if self.player_tracker is not None:
+                self.player_tracker.start_new_rally()
 
 
         if self.consecutive_non_court_frames >= self.non_court_frames_threshold and self.rally_active:
             self.rally_active = False
             self.rally_segments.append((self.rally_count, self._current_rally_start, frame_count))
 
-            self.shuttlecock_tracker.clear_trajectory()
+            if self.shuttlecock_tracker is not None:
+                self.shuttlecock_tracker.clear_trajectory()
 
 
         if not is_court:
+            if out is not None:
+                out.write(frame)
             return frame, detect_frame_count
 
         detect_frame_count += 1
@@ -316,35 +346,54 @@ class BadmintonAnalysisSystem:
         x1, y1 = roi_corners[0]
         x2, y2 = roi_corners[1]
         roi = frame[y1:y2, x1:x2]
-        if self.show_pose_roi:
+        if self.show_pose_roi and self.player_pose_visualizer is not None:
             cv2.rectangle(frame, roi_corners[0], roi_corners[1], (255, 0, 0), 2)
             cv2.putText(frame, "Pose ROI", (x1, max(24, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 0, 0), 2, cv2.LINE_AA)
 
 
-        pose_t0 = time.time()
-        centroids, point_left_hands, point_right_hands = self.player_pose_visualizer.detect_players(roi, x1, y1)
-        pose_elapsed = time.time() - pose_t0
+        centroids, point_left_hands, point_right_hands = [], {}, {}
+        pose_elapsed = 0.0
+        if self.player_pose_visualizer is not None:
+            pose_t0 = time.time()
+            centroids, point_left_hands, point_right_hands = self.player_pose_visualizer.detect_players(roi, x1, y1)
+            pose_elapsed = time.time() - pose_t0
 
-        ball_t0 = time.time()
-        detected_ball_position = self.shuttlecock_tracker.detect_ball(frame, roi_corners=roi_corners)
-        ball_elapsed = time.time() - ball_t0
-        ball_position = self.shuttlecock_tracker.update_trajectory(detected_ball_position, roi_corners)
+        ball_position = [0, 0]
+        ball_elapsed = 0.0
+        if self.shuttlecock_tracker is not None:
+            ball_t0 = time.time()
+            detected_ball_position = self.shuttlecock_tracker.detect_ball(frame, roi_corners=roi_corners)
+            ball_elapsed = time.time() - ball_t0
+            ball_position = self.shuttlecock_tracker.update_trajectory(detected_ball_position, roi_corners)
         
 
-        shuttle_draw_t0 = time.time()
-        self.shuttlecock_tracker.handle_visualization(frame)
-        shuttle_draw_elapsed = time.time() - shuttle_draw_t0
+        shuttle_draw_elapsed = 0.0
+        if self.shuttlecock_tracker is not None and self.write_video:
+            shuttle_draw_t0 = time.time()
+            self.shuttlecock_tracker.handle_visualization(frame)
+            shuttle_draw_elapsed = time.time() - shuttle_draw_t0
         
 
-        players = self.player_tracker.update(frame_count, centroids, ball_position, 
-                                             point_left_hands, point_right_hands, detect_frame_count)
+        if self.player_tracker is not None:
+            self.player_tracker.update(frame_count, centroids, ball_position,
+                                       point_left_hands, point_right_hands, detect_frame_count)
+        else:
+            self.detection_writer.write({
+                "schema_version": "1.1",
+                "frame": int(frame_count),
+                "time_sec": round(frame_count / self.fps, 6),
+                "detect_frame": int(detect_frame_count),
+                "players": {},
+                "shuttlecock": {"image": None if ball_position == [0, 0] else ball_position},
+            })
         
 
-        if frame_count == 1 or not self.cached_movement_stats:
+        if self.player_tracker is not None and (frame_count == 1 or not self.cached_movement_stats):
             self.cached_movement_stats = self.player_tracker.get_player_movement_stats()
             self.stats_update_interval_frames = int(self.player_tracker.fps * 0.5)
 
-        if frame_count - self.last_stats_update_frame >= self.stats_update_interval_frames:
+        if (self.player_tracker is not None and self.stats_update_interval_frames > 0
+                and frame_count - self.last_stats_update_frame >= self.stats_update_interval_frames):
 
             self.cached_movement_stats = self.player_tracker.get_player_movement_stats()
             self.last_stats_update_frame = frame_count
@@ -356,21 +405,21 @@ class BadmintonAnalysisSystem:
             and frame_count % self.performance_log_interval_frames == 0
         )
 
-        t0 = time.time()
-
-        self.player_pose_visualizer.draw_players(
-            frame=frame, 
-            player_tracker=self.player_tracker, 
-            cached_movement_stats=self.cached_movement_stats,
-            stats_visualizer=self.stats_visualizer if self.show_player_stats else None,
-            rally_count=self.rally_count
-        )
-        t1 = time.time()
-        players_draw_elapsed = t1 - t0
+        players_draw_elapsed = 0.0
+        if self.player_pose_visualizer is not None and self.write_video:
+            t0 = time.time()
+            self.player_pose_visualizer.draw_players(
+                frame=frame,
+                player_tracker=self.player_tracker,
+                cached_movement_stats=self.cached_movement_stats,
+                stats_visualizer=self.stats_visualizer if self.show_player_stats else None,
+                rally_count=self.rally_count
+            )
+            players_draw_elapsed = time.time() - t0
         
 
         court_draw_elapsed = 0.0
-        if self.show_court_trajectory:
+        if self.show_court_trajectory and self.player_tracker is not None and self.write_video:
             t0 = time.time()
             frame = self.court_trajectory_visualizer.draw_overlay(frame, self.player_tracker.court_history)
             t1 = time.time()
@@ -390,7 +439,8 @@ class BadmintonAnalysisSystem:
             if self.show_display:
                 cv2.imshow('frame', frame)
                 cv2.waitKey(1)
-            out.write(frame)
+            if out is not None:
+                out.write(frame)
 
             if self.save_images:
                 cv2.imwrite(os.path.join(self.images_save_dir, f"{frame_count}.png"), frame)
@@ -460,9 +510,9 @@ class BadmintonAnalysisSystem:
 
         if os.path.exists(os.path.join(self.save_dir, 'court_annotations.txt')):
             with open(os.path.join(self.save_dir, 'court_annotations.txt'), 'r') as f:
-                corners = eval(f.readline().split('=')[1])
+                corners = ast.literal_eval(f.readline().split('=', 1)[1])
                 f.readline()
-                mid_height = eval(f.readline().split('=')[1])
+                mid_height = ast.literal_eval(f.readline().split('=', 1)[1])
                 roi_corners = compute_expanded_roi(corners, template_color.shape)
         else:
             auto_preview_path = os.path.join(self.save_dir, 'auto_court_preview.png')
@@ -491,6 +541,9 @@ class BadmintonAnalysisSystem:
 
         if self.show_display:
             cv2.destroyAllWindows()
+
+        if not self.write_video:
+            return
 
         if hasattr(self, 'keep_audio') and self.keep_audio:
             vap.process_video_with_audio(

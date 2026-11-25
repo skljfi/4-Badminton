@@ -41,3 +41,5 @@ Thumbs.db
 
 # Dev files
 .local/
+.cache/
+.runtime/

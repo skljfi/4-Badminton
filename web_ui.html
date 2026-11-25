@@ -8,7 +8,7 @@
   :root{--bg:#0f172a;--card:#1e293b;--bor:#334155;--tx:#e2e8f0;--mu:#94a3b8;--ac:#38bdf8;--gr:#4ade80;--rd:#f87171;--ye:#fbbf24}
   *{margin:0;padding:0;box-sizing:border-box}
   body{font-family:-apple-system,sans-serif;background:var(--bg);color:var(--tx);min-height:100vh}
-  .ct{max-width:900px;margin:0 auto;padding:24px 16px}
+  .ct{max-width:980px;margin:0 auto;padding:24px 16px}
   h1{font-size:1.5rem;margin-bottom:8px}
   h1 span{font-size:.9rem;color:var(--mu);font-weight:400}
   .panel{background:var(--card);border:1px solid var(--bor);border-radius:10px;padding:16px;margin-bottom:16px}
@@ -19,11 +19,16 @@
   .btn2{background:var(--bor);color:var(--tx)}
   .btn3{background:var(--rd);color:#fff}
   select,option{background:#0f172a;color:var(--tx);border:1px solid var(--bor);border-radius:7px;padding:8px 12px;font-size:.85rem}
-  .vid{display:inline-block;width:220px;background:#0f172a;border:2px solid var(--bor);border-radius:8px;padding:12px;margin:6px;cursor:pointer;text-align:left;vertical-align:top}
+  .vid{display:flex;width:100%;background:#0f172a;border:2px solid var(--bor);border-radius:10px;padding:16px;margin:8px 0;cursor:pointer;text-align:left;align-items:center;gap:14px}
   .vid:hover{border-color:var(--ac)}
   .vid.sel{border-color:var(--ac);box-shadow:0 0 0 2px rgba(56,189,248,.3)}
   .vid .vn{font-weight:600;font-size:.85rem;word-break:break-all}
   .vid .vm{font-size:.75rem;color:var(--mu)}
+  .vicon{font-size:1.8rem;flex:0 0 auto}.vbody{flex:1;min-width:0}.vstatus{flex:0 0 auto;text-align:right}
+  .video-columns{display:grid;grid-template-columns:1fr 1fr;gap:16px}.video-column{background:#172033;border:1px solid var(--bor);border-radius:10px;padding:12px;min-height:130px}.column-title{font-weight:600;margin-bottom:10px}.column-hint{font-size:.75rem;color:var(--mu);font-weight:400}
+  .steps{display:flex;gap:8px;margin:16px 0}.step-pill{flex:1;padding:9px;text-align:center;border-radius:7px;background:#0f172a;color:var(--mu);font-size:.8rem;border:1px solid var(--bor)}.step-pill.active{color:var(--ac);border-color:var(--ac)}
+  .selection{background:#0f172a;border:1px solid var(--bor);border-radius:9px;padding:14px;margin:12px 0}
+  details{margin-top:10px}summary{cursor:pointer;color:var(--mu);font-size:.82rem;padding:6px}
   .badge{display:inline-block;padding:2px 7px;border-radius:4px;font-size:.7rem;font-weight:600;margin-top:4px}
   .badge-ok{background:rgba(74,222,128,.15);color:var(--gr)}
   .badge-rd{background:rgba(56,189,248,.15);color:var(--ac)}
@@ -47,29 +52,60 @@
   .step .sdot{width:10px;height:10px;border-radius:50%;flex-shrink:0;background:var(--bor)}
   .step .sdot.done{background:var(--ac)}
   .step .sdot.cur{background:var(--ye)}
+  @media(max-width:760px){.video-columns{grid-template-columns:1fr}.steps{flex-wrap:wrap}.step-pill{min-width:45%}}
 </style>
 </head>
 <body>
 <div class="ct">
   <h1>🏸 Good Badminton <span>AI 羽毛球分析</span></h1>
 
+  <div class="steps">
+    <div class="step-pill active" id="nav-step-1">1 选择比赛</div>
+    <div class="step-pill" id="nav-step-2">2 标定球场</div>
+    <div class="step-pill" id="nav-step-3">3 AI 分析</div>
+    <div class="step-pill" id="nav-step-4">4 查看结果</div>
+  </div>
+
+  <div class="panel" id="runtime-panel">
+    <div class="ph">🧰 本机环境</div>
+    <div id="runtime-status" style="font-size:.82rem;color:var(--mu)">正在检查...</div>
+  </div>
+
   <!-- ===== Video Selection ===== -->
   <div class="panel" id="panel-videos">
-    <div class="ph">📁 选择视频</div>
-    <div id="video-list" style="margin-bottom:8px">加载中...</div>
-    <div class="up-zone" id="upload-zone">
-      <div style="font-size:1.5rem">📤</div>
-      <div>拖拽视频到此处上传</div>
-      <div style="font-size:.75rem">MP4 / MOV / AVI / MKV · 最大 1GB</div>
+    <div class="ph">📁 视频任务</div>
+    <div class="video-columns">
+      <div class="video-column">
+        <div class="column-title">待处理视频 <span class="column-hint">选择后开始分析</span></div>
+        <div id="video-list-pending">加载中...</div>
+      </div>
+      <div class="video-column">
+        <div class="column-title">已处理视频 <span class="column-hint">点击直接查看结果</span></div>
+        <div id="video-list-completed">加载中...</div>
+      </div>
     </div>
+    <div class="selection hidden" id="selection-actions">
+      <div style="font-size:.78rem;color:var(--mu)">当前选择</div>
+      <div id="selected-name" style="font-weight:600;margin:4px 0 10px"></div>
+      <button id="btn-detect" disabled onclick="doDetect()">下一步：检测球场 →</button>
+      <button id="btn-analyze" disabled onclick="doAnalyze()">▶ 开始 AI 分析</button>
+      <button class="btn2" id="btn-delete" disabled onclick="doDelete()">删除分析结果</button>
+      <details>
+        <summary>高级设置（一般无需修改）</summary>
+        <select id="lang-sel"><option value="zh">中文</option><option value="en">English</option></select>
+        <select id="pose-sel"><option value="yolo-pose">YOLO Pose（推荐）</option><option value="rtmpose">RTMPose</option></select>
+        <select id="strategy-sel"><option value="hybrid">智能分析（推荐）</option><option value="full">高精度分析（较慢）</option></select>
+      </details>
+    </div>
+    <details>
+      <summary>＋ 添加其他视频</summary>
+      <div class="up-zone" id="upload-zone">
+        <div style="font-size:1.5rem">📤</div>
+        <div>点击选择或拖拽视频到这里</div>
+        <div id="upload-limit" style="font-size:.75rem">正在读取大小限制</div>
+      </div>
+    </details>
     <input type="file" id="file-input" accept="video/*" style="display:none">
-    <div style="margin-top:8px">
-      <select id="lang-sel"><option value="zh">中文</option><option value="en">English</option></select>
-      <select id="pose-sel"><option value="yolo-pose">YOLO Pose (快)</option><option value="rtmpose">RTMPose (准)</option></select>
-      <button id="btn-detect" disabled onclick="doDetect()">🔍 1. 自动检测球场</button>
-      <button id="btn-analyze" disabled onclick="doAnalyze()">▶ 2. 开始分析</button>
-      <button class="btn2" id="btn-delete" disabled onclick="doDelete()">🗑 删除结果</button>
-    </div>
   </div>
 
   <!-- ===== Court Detection ===== -->
@@ -82,24 +118,21 @@
       <button class="btn2" onclick="manualFix()">✏️ 手动修正</button>
     </div>
     <div id="court-fail" class="hidden">
-      <div style="color:var(--ye);font-weight:600;margin-bottom:10px">⚠️ 请手动标注球场四个角点</div>
+      <div id="court-instruction" style="color:var(--ye);font-weight:600;margin-bottom:10px">请检查默认球场框，拖动角点调整后确认</div>
       <div style="display:flex;flex-direction:column;gap:12px">
         <canvas id="anno-canvas" width="900" height="500" style="max-width:100%"></canvas>
         <div style="background:#0f172a;border:1px solid var(--bor);border-radius:8px;padding:12px">
-          <div style="font-weight:600;margin-bottom:8px;font-size:.85rem">📌 操作方法：在图片上<strong>按顺序</strong>点击四个边界线交点</div>
+          <div style="font-weight:600;margin-bottom:8px;font-size:.85rem">📌 操作方法：点击球场最外侧的四个边角，<strong>顺序不限</strong>；点完可拖动微调</div>
           <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
-            <span style="color:#ff4444;font-size:.85rem">1️⃣ 左上</span>
-            <span style="color:#44ff44;font-size:.85rem">2️⃣ 右上</span>
-            <span style="color:#4488ff;font-size:.85rem">3️⃣ 右下</span>
-            <span style="color:#ffff44;font-size:.85rem">4️⃣ 左下</span>
-            <span style="color:var(--mu);font-size:.8rem">💡 选<b>白线交点</b>，不是看台或广告牌</span>
+            <span style="color:var(--mu);font-size:.85rem">系统会自动整理为：左上 → 右上 → 右下 → 左下</span>
+            <span style="color:var(--mu);font-size:.8rem">💡 选<b>双打外侧边线与底线的交点</b></span>
           </div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
             <div id="steps" style="display:flex;gap:12px;flex-wrap:wrap"></div>
             <div style="flex:1"></div>
             <button class="btn2" onclick="undoPoint()">↩ 撤销</button>
             <button class="btn2" onclick="resetPoints()">🔄 清空</button>
-            <button id="btn-submit" disabled onclick="submitPoints()">✅ 确认提交</button>
+            <button id="btn-submit" disabled onclick="submitPoints()">✅ 确认球场</button>
           </div>
         </div>
       </div>
@@ -124,13 +157,25 @@
         <option value="highlights">集锦视频（合并）</option>
         <option value="clips">单独回合视频</option>
       </select>
+      <select id="clip-source">
+        <option value="original">原始高清画面（推荐）</option>
+        <option value="annotated">AI 标注画面</option>
+      </select>
       <button id="btn-clip" class="btn2" onclick="doClip()">✂️ 生成回合剪辑</button>
       <span id="clip-status" style="font-size:.8rem;color:var(--mu);margin-left:8px"></span>
     </div>
     <div id="clip-list" style="margin-bottom:12px;font-size:.85rem"></div>
+    <div id="heatmap-controls" class="selection hidden">
+      <div style="font-weight:600;margin-bottom:6px">选择要叠加的焦点</div>
+      <div id="focus-checks" style="display:flex;gap:12px;flex-wrap:wrap"></div>
+      <button class="btn2" onclick="selectAllFocuses(true)">全选</button>
+      <button class="btn2" onclick="selectAllFocuses(false)">清空</button>
+      <button onclick="composeHeatmap()">刷新实时预览</button>
+      <span id="heatmap-status" style="font-size:.8rem;color:var(--mu)"></span>
+    </div>
     <div class="result-box">
       <div><div style="font-size:.8rem;color:var(--mu);margin-bottom:4px">标注视频</div><video id="rvideo" controls></video></div>
-      <div><div style="font-size:.8rem;color:var(--mu);margin-bottom:4px">位置热力图</div><img id="rheat" alt="热力图"></div>
+      <div><div style="font-size:.8rem;color:var(--mu);margin-bottom:4px">焦点热力图</div><img id="rheat" alt="热力图"></div>
       <div><div style="font-size:.8rem;color:var(--mu);margin-bottom:4px">位置散点图</div><img id="rscatter" alt="散点图"></div>
     </div>
   </div>
@@ -141,21 +186,42 @@
 var selVideo = null, clicks = [], annoImg = null, sx = 1, sy = 1;
 
 // ── Load videos ──
+function formatDuration(seconds) {
+  seconds = Math.round(seconds || 0);
+  var h = Math.floor(seconds/3600), m = Math.floor((seconds%3600)/60), s = seconds%60;
+  return (h ? h+'小时' : '') + (m ? m+'分' : '') + s+'秒';
+}
+function formatMinutes(minutes) {
+  if (minutes < 60) return minutes+'分钟';
+  var h = Math.floor(minutes/60), m = minutes%60;
+  return h+'小时'+(m ? m+'分' : '');
+}
+function setStep(number) {
+  for (var i=1;i<=4;i++) document.getElementById('nav-step-'+i).classList.toggle('active', i===number);
+}
 function loadVideos() {
   fetch('/api/videos').then(function(r){return r.json()}).then(function(vids){
-    var h = '';
+    var pending = '', completed = '';
     for (var i = 0; i < vids.length; i++) {
       var v = vids[i];
       var b = '';
       if (v.has_result) b = '<span class="badge badge-ok">已完成</span>';
       else if (v.has_annotations) b = '<span class="badge badge-rd">已标注球场</span>';
-      h += '<div class="vid" data-fn="'+v.filename+'" onclick="pickVideo(this,\''+v.filename+'\')">'
-        +'<div class="vn">🎬 '+v.filename+'</div>'
-        +'<div class="vm">'+v.size_mb+' MB</div>'+b+'</div>';
+      var timing = '';
+      if (v.duration_sec) {
+        var est = v.processing_estimate;
+        timing = '<div class="vm">时长 '+formatDuration(v.duration_sec)+(est ? ' · 预计分析 '+formatMinutes(est.low_min)+'–'+formatMinutes(est.high_min) : '')+'</div>';
+      }
+      var card = '<div class="vid" data-fn="'+v.filename+'" data-ready="'+v.ready_to_analyze+'" data-result="'+v.has_result+'" onclick="pickVideo(this,\''+v.filename+'\')">'
+        +'<div class="vicon">🎬</div><div class="vbody"><div class="vn">'+v.name.replace(/_/g,' ')+'</div>'
+        +'<div class="vm">文件大小 '+v.size_mb+' MB</div>'+timing+'</div><div class="vstatus">'+(b||'<span class="badge badge-rd">待分析</span>')+'</div></div>';
+      if (v.has_result) completed += card; else pending += card;
     }
-    document.getElementById('video-list').innerHTML = h || '<span style="color:var(--mu)">暂无视频，请上传</span>';
+    document.getElementById('video-list-pending').innerHTML = pending || '<span style="color:var(--mu);font-size:.8rem">没有待处理视频</span>';
+    document.getElementById('video-list-completed').innerHTML = completed || '<span style="color:var(--mu);font-size:.8rem">暂无已处理视频</span>';
   }).catch(function(e){
-    document.getElementById('video-list').innerHTML = '<span style="color:var(--rd)">加载失败: '+e.message+'</span>';
+    document.getElementById('video-list-pending').innerHTML = '<span style="color:var(--rd)">加载失败: '+e.message+'</span>';
+    document.getElementById('video-list-completed').innerHTML = '';
   });
 }
 
@@ -164,9 +230,17 @@ function pickVideo(el, fn) {
   var cards = document.querySelectorAll('.vid');
   for (var i = 0; i < cards.length; i++) cards[i].classList.remove('sel');
   el.classList.add('sel');
+  document.getElementById('selection-actions').classList.remove('hidden');
+  document.getElementById('selected-name').textContent = el.querySelector('.vn').textContent;
+  setStep(1);
   document.getElementById('btn-detect').disabled = false;
-  document.getElementById('btn-analyze').disabled = false;
+  document.getElementById('btn-analyze').disabled = el.dataset.ready !== 'true';
   document.getElementById('btn-delete').disabled = false;
+  if (el.dataset.result === 'true') {
+    fetch('/api/results/'+encodeURIComponent(fn)).then(function(r){return r.json()}).then(showResults);
+  } else {
+    document.getElementById('panel-results').classList.add('hidden');
+  }
 }
 
 // ── Upload ──
@@ -198,23 +272,20 @@ function doDetect() {
   if (!selVideo) return;
   var btn = document.getElementById('btn-detect');
   btn.disabled = true; btn.textContent = '检测中...';
+  setStep(2);
   fetch('/api/detect', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({video:selVideo})})
   .then(function(r){return r.json()}).then(function(d){
     var pc = document.getElementById('panel-court');
     pc.classList.remove('hidden');
     pc.scrollIntoView({behavior:'smooth'});
-    if (d.success) {
-      document.getElementById('court-ok').classList.remove('hidden');
-      document.getElementById('court-fail').classList.add('hidden');
-      document.getElementById('court-preview').src = '/api/output/'+selVideo.replace(/\.[^.]+$/,'')+'/auto_court_preview.png?'+Date.now();
-      document.getElementById('btn-analyze').disabled = false;
-    } else {
-      document.getElementById('court-ok').classList.add('hidden');
-      document.getElementById('court-fail').classList.remove('hidden');
-      document.getElementById('btn-analyze').disabled = true;
-      clicks = [];
-      loadAnnoImage();
-    }
+    document.getElementById('court-ok').classList.add('hidden');
+    document.getElementById('court-fail').classList.remove('hidden');
+    document.getElementById('btn-analyze').disabled = true;
+    var proposed = d.corners || d.suggested_corners || [];
+    document.getElementById('court-instruction').textContent = d.success
+      ? '已自动标定：请检查四角，必要时拖动调整，然后确认'
+      : '自动识别不够稳定：已给出默认框，请拖动四角调整后确认';
+    loadAnnoImage(proposed);
     btn.textContent = '🔍 1. 重新检测球场';
     btn.disabled = false;
   });
@@ -224,11 +295,10 @@ function doDetect() {
 function manualFix() {
   document.getElementById('court-ok').classList.add('hidden');
   document.getElementById('court-fail').classList.remove('hidden');
-  clicks = [];
-  loadAnnoImage();
+  loadAnnoImage(clicks);
 }
 
-function loadAnnoImage() {
+function loadAnnoImage(initialCorners) {
   var stem = selVideo.replace(/\.[^.]+$/,'');
   var img = new Image();
   img.crossOrigin = 'anonymous';
@@ -242,7 +312,8 @@ function loadAnnoImage() {
     c.height = Math.round(img.naturalHeight * scale);
     c.style.width = c.width+'px';
     c.style.height = c.height+'px';
-    clicks = [];
+    clicks = (initialCorners || []).map(function(point){return [Math.round(point[0]),Math.round(point[1])];});
+    orderClicks();
     redrawAnno();
     updateSteps();
   };
@@ -258,13 +329,50 @@ function loadAnnoImage() {
 }
 
 var ac = document.getElementById('anno-canvas');
+function eventToNatural(e) {
+  var r = ac.getBoundingClientRect();
+  var canvasX = (e.clientX-r.left) * ac.width / r.width;
+  var canvasY = (e.clientY-r.top) * ac.height / r.height;
+  return [Math.round(canvasX/sx), Math.round(canvasY/sy)];
+}
+function orderClicks() {
+  if (clicks.length !== 4) return;
+  var byY = clicks.slice().sort(function(a,b){return a[1]-b[1] || a[0]-b[0]});
+  var top = byY.slice(0,2).sort(function(a,b){return a[0]-b[0]});
+  var bottom = byY.slice(2).sort(function(a,b){return a[0]-b[0]});
+  clicks = [top[0], top[1], bottom[1], bottom[0]];
+}
 ac.onclick = function(e){
   if (!annoImg || clicks.length >= 4) return;
-  var r = ac.getBoundingClientRect();
-  clicks.push([Math.round((e.clientX-r.left)/sx), Math.round((e.clientY-r.top)/sy)]);
+  clicks.push(eventToNatural(e));
+  orderClicks();
   redrawAnno();
   updateSteps();
 };
+
+var dragIndex = -1, didDrag = false;
+ac.onmousedown = function(e){
+  if (clicks.length !== 4) return;
+  var point = eventToNatural(e), best = 1e9;
+  for (var i=0;i<clicks.length;i++) {
+    var distance = Math.hypot(clicks[i][0]-point[0], clicks[i][1]-point[1]);
+    if (distance < best) { best=distance; dragIndex=i; }
+  }
+  if (best > 40/sx) dragIndex=-1;
+  didDrag = false;
+};
+ac.onmousemove = function(e){
+  if (dragIndex < 0 || !annoImg) return;
+  didDrag = true;
+  var point = eventToNatural(e);
+  clicks[dragIndex] = [Math.max(0,Math.min(annoImg.naturalWidth-1,point[0])),
+                       Math.max(0,Math.min(annoImg.naturalHeight-1,point[1]))];
+  redrawAnno();
+};
+window.addEventListener('mouseup', function(){
+  if (dragIndex >= 0) { orderClicks(); redrawAnno(); updateSteps(); }
+  dragIndex=-1;
+});
 
 function redrawAnno() {
   var c = document.getElementById('anno-canvas');
@@ -313,7 +421,7 @@ function submitPoints() {
   btn.disabled = true; btn.textContent = '提交中...';
   fetch('/api/manual-annotate', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({video:selVideo, corners:clicks})})
   .then(function(r){return r.json()}).then(function(d){
-    btn.textContent = '✅ 确认提交';
+    btn.textContent = '✅ 确认球场';
     if (d.ok) {
       // 显示手动标注的预览图
       document.getElementById('court-ok').classList.remove('hidden');
@@ -335,13 +443,16 @@ function doAnalyze() {
   if (!selVideo) return;
   var btn = document.getElementById('btn-analyze');
   btn.disabled = true; btn.textContent = '启动中...';
+  setStep(3);
   fetch('/api/analyze', {method:'POST', headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({video:selVideo, language:document.getElementById('lang-sel').value, pose_family:document.getElementById('pose-sel').value})})
-  .then(function(r){return r.json()}).then(function(){
+    body:JSON.stringify({video:selVideo, language:document.getElementById('lang-sel').value,
+      pose_family:document.getElementById('pose-sel').value,
+      analysis_strategy:document.getElementById('strategy-sel').value})})
+  .then(function(r){return r.json().then(function(d){if(!r.ok) throw new Error(d.error||'启动失败'); return d;})}).then(function(){
     document.getElementById('panel-progress').classList.remove('hidden');
     document.getElementById('panel-progress').scrollIntoView({behavior:'smooth'});
     pollProgress();
-  });
+  }).catch(function(e){btn.disabled=false;btn.textContent='▶ 重试';alert(e.message);});
 }
 
 function pollProgress() {
@@ -357,12 +468,14 @@ function pollProgress() {
         document.getElementById('btn-analyze').textContent = '▶ 重新分析';
         document.getElementById('btn-analyze').disabled = false;
         showResults(d.result);
+        loadVideos();
       } else if (d.status === 'error') {
         clearInterval(iv);
         document.getElementById('sdot').className = 'dot dot-err';
         document.getElementById('stxt').textContent = '出错';
         document.getElementById('btn-analyze').textContent = '▶ 重试';
         document.getElementById('btn-analyze').disabled = false;
+        document.getElementById('pmsg').textContent = d.message + (d.error ? '：' + d.error.slice(-500) : '');
       }
     });
   }, 2000);
@@ -372,6 +485,7 @@ function showResults(r) {
   if (!r) return;
   var p = document.getElementById('panel-results');
   p.classList.remove('hidden');
+  setStep(4);
   p.scrollIntoView({behavior:'smooth'});
   if (r.output_video) {
     var vid = document.getElementById('rvideo');
@@ -380,13 +494,54 @@ function showResults(r) {
   }
   if (r.heatmap) document.getElementById('rheat').src = r.heatmap+'?'+Date.now();
   if (r.scatter) document.getElementById('rscatter').src = r.scatter+'?'+Date.now();
+  var controls = document.getElementById('heatmap-controls');
+  var focusHtml = '';
+  if (r.focuses && r.focuses.length) {
+    for (var i=0;i<r.focuses.length;i++) {
+      var f=r.focuses[i];
+      focusHtml += '<label style="cursor:pointer"><input class="focus-check" type="checkbox" value="'+f.id+'" checked onchange="scheduleHeatmapPreview()"> '+f.label+'（'+f.samples+'帧）</label>';
+    }
+    document.getElementById('focus-checks').innerHTML=focusHtml;
+    controls.classList.remove('hidden');
+    scheduleHeatmapPreview();
+  } else controls.classList.add('hidden');
+  var fmt = r.match_format || {};
+  var fmtText = fmt.type === 'doubles' ? '双打' : (fmt.type === 'singles' ? '单打' : (fmt.type === 'solo' ? '单人' : '识别中'));
+  var playerText = fmt.player_count ? ' · 自动识别 <b>'+fmt.player_count+'</b> 名球员（'+fmtText+'）' : '';
   if (r.rally_count > 0) {
-    document.getElementById('rally-info').innerHTML = '检测到 <b>'+r.rally_count+'</b> 个回合，可以生成剪辑视频';
+    document.getElementById('rally-info').innerHTML = '检测到 <b>'+r.rally_count+'</b> 个回合'+playerText+'，可以生成剪辑视频';
     document.getElementById('btn-clip').disabled = false;
   } else {
     document.getElementById('rally-info').textContent = '';
     document.getElementById('btn-clip').disabled = true;
   }
+}
+
+function selectAllFocuses(checked) {
+  var boxes=document.querySelectorAll('.focus-check');
+  for(var i=0;i<boxes.length;i++) boxes[i].checked=checked;
+  scheduleHeatmapPreview();
+}
+
+var heatmapTimer=null, heatmapRequestId=0;
+function scheduleHeatmapPreview(){
+  clearTimeout(heatmapTimer);
+  heatmapTimer=setTimeout(composeHeatmap,300);
+}
+
+function composeHeatmap() {
+  var selected=[];
+  var boxes=document.querySelectorAll('.focus-check:checked');
+  for(var i=0;i<boxes.length;i++) selected.push(boxes[i].value);
+  if(!selected.length){document.getElementById('heatmap-status').textContent='请至少选择一个焦点';return;}
+  var status=document.getElementById('heatmap-status');
+  var requestId=++heatmapRequestId;
+  status.textContent='实时预览更新中...';
+  fetch('/api/heatmap-compose',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({video:selVideo,focuses:selected})})
+  .then(function(r){return r.json().then(function(d){if(!r.ok)throw new Error(d.error||'生成失败');return d;})})
+  .then(function(d){if(requestId!==heatmapRequestId)return;document.getElementById('rheat').src=d.url+'?'+Date.now();status.textContent='实时预览已更新';})
+  .catch(function(e){if(requestId===heatmapRequestId)status.textContent='失败：'+e.message;});
 }
 
 function doClip() {
@@ -396,8 +551,9 @@ function doClip() {
   btn.disabled = true; btn.textContent = '生成中...';
   stat.textContent = '正在剪辑，请稍候...';
   var mode = document.getElementById('clip-mode').value;
+  var source = document.getElementById('clip-source').value;
   fetch('/api/clip', {method:'POST', headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({video:selVideo, mode:mode})})
+    body:JSON.stringify({video:selVideo, mode:mode, source:source})})
   .then(function(r){return r.json()}).then(function(d){
     btn.textContent = '✂️ 生成回合剪辑';
     if (d.ok && d.clips) {
@@ -419,7 +575,7 @@ function doClip() {
 function doDelete() {
   if (!selVideo || !confirm('确定删除 '+selVideo+' 的分析结果？')) return;
   var stem = selVideo.replace(/\.[^.]+$/,'');
-  fetch('/api/output/'+stem+'/', {method:'DELETE'}).then(function(){
+  fetch('/api/output/'+stem, {method:'DELETE'}).then(function(){
     document.getElementById('panel-court').classList.add('hidden');
     document.getElementById('panel-results').classList.add('hidden');
     document.getElementById('btn-analyze').disabled = false;
@@ -428,6 +584,16 @@ function doDelete() {
 }
 
 // ── Init ──
+fetch('/api/diagnostics').then(function(r){return r.json()}).then(function(d){
+  var missing = [];
+  if (!d.ffmpeg) missing.push('FFmpeg');
+  if (!d.models.ball) missing.push('羽毛球模型 yolo11s-ball.pt');
+  document.getElementById('runtime-status').innerHTML = d.ready
+    ? '<span style="color:var(--gr)">✅ 环境就绪</span> · '+(d.cuda.available ? 'GPU: '+d.cuda.device : 'CPU 模式')+' · Python: '+d.python+' · FFmpeg: '+d.ffmpeg
+    : '<span style="color:var(--ye)">⚠️ 尚未就绪</span> · 缺少：'+missing.join('、');
+  var policy = d.upload_policy || {};
+  document.getElementById('upload-limit').textContent = 'MP4 / MOV / AVI / MKV / WEBM · 最大 '+d.max_upload_gb+'GB（'+(policy.mode === 'automatic' ? '按本机自动推荐' : '手动配置')+'，磁盘可用 '+(policy.free_gb||'?')+'GB）';
+});
 loadVideos();
 </script>
 </body>

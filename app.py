@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Good-Badminton Web 前端"""
 
-import os, sys, json, time, subprocess, glob, shutil
+import os, sys, json, time, subprocess, shutil, re, unicodedata
 from pathlib import Path
 from flask import Flask, request, jsonify, send_file
+from badminton_analysis.runtime import find_executable, h264_encode_args, preferred_h264_encoder, python_executable
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 VIDEOS = PROJECT_ROOT / 'videos'
@@ -16,11 +17,149 @@ OUTPUTS.mkdir(exist_ok=True)
 TEMPLATES.mkdir(exist_ok=True)
 
 app = Flask(__name__)
-app.config['MAX_CONTENT_LENGTH'] = 1024 * 1024 * 1024
+
+
+def _upload_policy():
+    usage = shutil.disk_usage(PROJECT_ROOT)
+    free_gb = usage.free / (1024 ** 3)
+    total_gb = usage.total / (1024 ** 3)
+    # Preserve at least 20GB or 5% of the drive. Analysis videos and temporary
+    # files can be much larger than highly-compressed AV1/H.265 inputs.
+    reserve_gb = max(20.0, total_gb * 0.05)
+    storage_limit_gb = max(1, int((free_gb - reserve_gb) / 8))
+    configured = os.environ.get('GOOD_BADMINTON_MAX_UPLOAD_GB')
+    recommended_gb = min(10, storage_limit_gb)
+    requested_gb = max(1, int(configured)) if configured else recommended_gb
+    return {
+        'max_gb': min(requested_gb, storage_limit_gb),
+        'recommended_gb': recommended_gb,
+        'storage_limit_gb': storage_limit_gb,
+        'free_gb': round(free_gb, 1),
+        'reserve_gb': round(reserve_gb, 1),
+        'mode': 'configured' if configured else 'automatic',
+    }
+
+
+UPLOAD_POLICY = _upload_policy()
+MAX_UPLOAD_GB = UPLOAD_POLICY['max_gb']
+app.config['MAX_CONTENT_LENGTH'] = MAX_UPLOAD_GB * 1024 * 1024 * 1024
 
 # ── Job store ────────────────────────────────────────────────────────────
 jobs = {}
-_venv_python = str(PROJECT_ROOT / '.venv' / 'bin' / 'python3')
+_venv_python = python_executable(PROJECT_ROOT)
+VIDEO_EXTENSIONS = {'.mp4', '.mov', '.avi', '.mkv', '.webm'}
+
+
+def _safe_filename(filename):
+    """Keep Unicode names while removing separators and OS-reserved characters."""
+    name = unicodedata.normalize('NFKC', Path(filename or '').name).strip()
+    name = re.sub(r'[^\w.() -]', '_', name, flags=re.UNICODE).rstrip('. ')
+    return name
+
+
+def _video_path(video_name):
+    """Resolve a user-selected video without allowing path traversal."""
+    if not isinstance(video_name, str) or Path(video_name).name != video_name:
+        return None
+    path = VIDEOS / video_name
+    if path.suffix.lower() not in VIDEO_EXTENSIONS or not path.is_file():
+        return None
+    return path
+
+
+def _safe_output_path(video_name, subpath=''):
+    if (not isinstance(video_name, str) or not video_name or video_name in {'.', '..'}
+            or Path(video_name).name != video_name):
+        return None
+    base = (OUTPUTS / Path(video_name).stem).resolve()
+    target = (base / subpath).resolve()
+    try:
+        target.relative_to(base)
+    except ValueError:
+        return None
+    return target
+
+
+def _tail(path, max_chars=4000):
+    try:
+        with open(path, 'r', encoding='utf-8', errors='replace') as handle:
+            return handle.read()[-max_chars:]
+    except OSError:
+        return ''
+
+
+def _probe_duration(path):
+    ffprobe = find_executable('ffprobe')
+    if not ffprobe:
+        return None
+    try:
+        result = subprocess.run(
+            [ffprobe, '-v', 'error', '-show_entries', 'format=duration',
+             '-of', 'default=noprint_wrappers=1:nokey=1', str(path)],
+            capture_output=True, text=True, timeout=8,
+        )
+        duration = float(result.stdout.strip())
+        return duration if duration > 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _processing_estimate(duration_sec):
+    if not duration_sec:
+        return None
+    # Hybrid benchmark on this host: parallel inference ~= 1.03x source
+    # duration; include proxy, rendering and charts in the displayed range.
+    return {
+        'low_min': max(1, round(duration_sec * 1.2 / 60)),
+        'high_min': max(1, round(duration_sec * 1.5 / 60)),
+        'benchmark_factor': 1.3,
+        'strategy': 'hybrid',
+    }
+
+
+def _result_payload(video_path):
+    stem = video_path.stem
+    save_dir = OUTPUTS / stem
+    video = save_dir / f'detect_{stem}.mp4'
+    if not video.is_file():
+        return None
+    rally_count = 0
+    try:
+        with open(save_dir / 'rally_segments.json', encoding='utf-8') as handle:
+            rally_count = len(json.load(handle).get('rallies', []))
+    except (OSError, ValueError, TypeError):
+        pass
+    match_format = {}
+    try:
+        with open(save_dir / 'metadata.json', encoding='utf-8') as handle:
+            match_format = json.load(handle).get('match_format', {})
+    except (OSError, ValueError, TypeError):
+        pass
+    focus_counts = {'N0': 0, 'N1': 0, 'F0': 0, 'F1': 0}
+    try:
+        with open(save_dir / 'detections.jsonl', encoding='utf-8') as handle:
+            for line in handle:
+                record = json.loads(line)
+                for slot in focus_counts:
+                    if ((record.get('players', {}).get(slot) or {}).get('court')):
+                        focus_counts[slot] += 1
+    except (OSError, ValueError, TypeError):
+        pass
+    present = [slot for slot in ('N0', 'N1', 'F0', 'F1') if focus_counts[slot]]
+    active = list(('N0', 'N1', 'F0', 'F1')) if len(present) >= 3 else present
+    focuses = [{'id': slot, 'label': f'焦点 {index}', 'samples': focus_counts[slot]}
+               for index, slot in enumerate(active, 1)]
+    return {
+        'video_name': stem,
+        'output_video': f'/api/output/{stem}/detect_{stem}.mp4',
+        'detections': f'/api/output/{stem}/detections.jsonl',
+        'heatmap': f'/api/output/{stem}/position_visualizations/heatmaps/match_heatmap.png',
+        'scatter': f'/api/output/{stem}/position_visualizations/scatter_plots/match_scatter.png',
+        'preview': f'/api/output/{stem}/auto_court_preview.png',
+        'rally_count': rally_count,
+        'match_format': match_format,
+        'focuses': focuses,
+    }
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -31,21 +170,37 @@ _venv_python = str(PROJECT_ROOT / '.venv' / 'bin' / 'python3')
 def api_videos():
     """列出所有视频和对应的分析结果"""
     videos = []
-    for ext in ('*.mp4', '*.mov', '*.avi', '*.mkv', '*.webm'):
-        for p in sorted(VIDEOS.glob(ext)):
-            name = p.stem
-            out_dir = OUTPUTS / name
-            has_result = (out_dir / 'detections.jsonl').exists()
-            has_annotations = (out_dir / 'court_annotations.txt').exists()
-            videos.append({
-                'name': name,
-                'filename': p.name,
-                'size_mb': round(p.stat().st_size / 1024 / 1024, 1),
-                'has_result': has_result,
-                'has_annotations': has_annotations,
-                'output_dir': str(out_dir) if has_result else None,
-            })
+    paths = sorted((p for p in VIDEOS.iterdir()
+                    if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS), key=lambda p: p.name.lower())
+    for p in paths:
+        name = p.stem
+        out_dir = OUTPUTS / name
+        has_result = (out_dir / 'detections.jsonl').exists()
+        has_annotations = (out_dir / 'court_annotations.txt').exists()
+        duration_sec = _probe_duration(p)
+        videos.append({
+            'name': name,
+            'filename': p.name,
+            'size_mb': round(p.stat().st_size / 1024 / 1024, 1),
+            'has_result': has_result,
+            'has_annotations': has_annotations,
+            'ready_to_analyze': has_annotations and (TEMPLATES / f'_auto_{name}.png').exists(),
+            'duration_sec': round(duration_sec, 1) if duration_sec else None,
+            'processing_estimate': _processing_estimate(duration_sec),
+            'output_dir': str(out_dir) if has_result else None,
+        })
     return jsonify(videos)
+
+
+@app.route('/api/results/<video_name>')
+def api_results(video_name):
+    video_path = _video_path(video_name)
+    if not video_path:
+        return jsonify({'error': '视频不存在'}), 404
+    result = _result_payload(video_path)
+    if not result:
+        return jsonify({'error': '分析结果不存在'}), 404
+    return jsonify(result)
 
 
 @app.route('/api/upload', methods=['POST'])
@@ -54,9 +209,11 @@ def api_upload():
     file = request.files.get('file')
     if not file:
         return jsonify({'error': '没有文件'}), 400
-    name = file.filename
-    if not name:
+    name = _safe_filename(file.filename)
+    if not name or name in {'.', '..'}:
         return jsonify({'error': '空文件名'}), 400
+    if Path(name).suffix.lower() not in VIDEO_EXTENSIONS:
+        return jsonify({'error': '不支持的文件格式'}), 400
     save_path = VIDEOS / name
     file.save(str(save_path))
     return jsonify({'ok': True, 'filename': name, 'size_mb': round(save_path.stat().st_size / 1024 / 1024, 1)})
@@ -65,30 +222,32 @@ def api_upload():
 @app.route('/api/detect', methods=['POST'])
 def api_detect():
     """自动检测球场边界"""
-    data = request.json
+    data = request.get_json(silent=True) or {}
     video_name = data.get('video')
     if not video_name:
         return jsonify({'error': '缺少 video 参数'}), 400
 
-    video_path = VIDEOS / video_name
-    if not video_path.exists():
+    video_path = _video_path(video_name)
+    if not video_path:
         return jsonify({'error': '视频不存在'}), 404
 
     save_dir = OUTPUTS / video_path.stem
     save_dir.mkdir(exist_ok=True)
 
-    env = os.environ.copy()
-    env['PATH'] = f"{os.path.expanduser('~/.local/bin')}:{env.get('PATH', '')}"
-
     cmd = [_venv_python, str(PROJECT_ROOT / 'court_detect.py'), str(video_path), str(save_dir)]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, cwd=str(PROJECT_ROOT), env=env)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, cwd=str(PROJECT_ROOT))
 
         # 找到 JSON 块的起止位置
         stdout = r.stdout
         json_start = stdout.rfind('{')
         if json_start >= 0:
             result = json.loads(stdout[json_start:])
+            # Detection only proposes corners. Persist them after the user has
+            # reviewed/adjusted and explicitly confirmed in the browser.
+            annotations = save_dir / 'court_annotations.txt'
+            if annotations.exists():
+                annotations.unlink()
             return jsonify(result)
 
         return jsonify({
@@ -106,24 +265,27 @@ def api_detect():
 @app.route('/api/manual-annotate', methods=['POST'])
 def api_manual_annotate():
     """保存手动标注的球场角点，并生成预览图"""
-    data = request.json
+    data = request.get_json(silent=True) or {}
     video_name = data.get('video')
     corners = data.get('corners')  # [[x1,y1], [x2,y2], [x3,y3], [x4,y4]]
 
-    if not video_name or not corners or len(corners) != 4:
+    video_path = _video_path(video_name)
+    if not video_path:
+        return jsonify({'error': '所选视频已不存在，请刷新页面后重新选择'}), 404
+    if not corners or len(corners) != 4:
         return jsonify({'error': '需要4个角点'}), 400
 
     import cv2
     import numpy as np
 
-    save_dir = OUTPUTS / Path(video_name).stem
+    save_dir = OUTPUTS / video_path.stem
     save_dir.mkdir(exist_ok=True)
 
     # 查找模板图片
-    template = TEMPLATES / f'_auto_{Path(video_name).stem}.png'
+    template = TEMPLATES / f'_auto_{video_path.stem}.png'
     if not template.exists():
         for t in TEMPLATES.iterdir():
-            if t.stem.startswith(f'_auto_{Path(video_name).stem}'):
+            if t.stem.startswith(f'_auto_{video_path.stem}'):
                 template = t
                 break
         else:
@@ -136,7 +298,22 @@ def api_manual_annotate():
     h, w = img.shape[:2]
 
     # 计算 ROI
-    pts = np.array(corners, dtype=np.float32)
+    try:
+        pts = np.asarray(corners, dtype=np.float32)
+    except (TypeError, ValueError):
+        return jsonify({'error': '角点坐标格式错误'}), 400
+    if (pts.shape != (4, 2) or not np.isfinite(pts).all()
+            or (pts[:, 0] < 0).any() or (pts[:, 0] >= w).any()
+            or (pts[:, 1] < 0).any() or (pts[:, 1] >= h).any()):
+        return jsonify({'error': '角点必须位于模板图片范围内'}), 400
+    # Accept clicks in any order. Perspective courts still have two upper and
+    # two lower boundary points, so split by Y then order each pair by X.
+    by_y = sorted(pts.tolist(), key=lambda point: (point[1], point[0]))
+    top = sorted(by_y[:2], key=lambda point: point[0])
+    bottom = sorted(by_y[2:], key=lambda point: point[0])
+    corners = [top[0], top[1], bottom[1], bottom[0]]
+    corners = [[int(round(x)), int(round(y))] for x, y in corners]
+    pts = np.asarray(corners, dtype=np.float32)
     x_min, y_min = pts.min(axis=0)
     x_max, y_max = pts.max(axis=0)
     pad_x = (x_max - x_min) * 0.2
@@ -187,20 +364,21 @@ def api_manual_annotate():
         'corners': corners,
         'roi': roi,
         'mid_height': mid_height,
-        'preview_path': f'/api/output/{Path(video_name).stem}/manual_court_preview.png',
+        'preview_path': f'/api/output/{video_path.stem}/manual_court_preview.png',
     })
 
 
 @app.route('/api/analyze', methods=['POST'])
 def api_analyze():
     """启动视频分析（后台子进程）"""
-    data = request.json
+    data = request.get_json(silent=True) or {}
     video_name = data.get('video')
     language = data.get('language', 'zh')
     pose_family = data.get('pose_family', 'yolo-pose')
+    analysis_strategy = data.get('analysis_strategy', 'hybrid')
 
-    video_path = VIDEOS / video_name
-    if not video_path.exists():
+    video_path = _video_path(video_name)
+    if not video_path:
         return jsonify({'error': '视频不存在'}), 404
 
     save_dir = OUTPUTS / video_path.stem
@@ -210,36 +388,60 @@ def api_analyze():
     has_annotations = (save_dir / 'court_annotations.txt').exists()
     has_template = (TEMPLATES / f'_auto_{video_path.stem}.png').exists()
 
+    if not has_annotations or not has_template:
+        return jsonify({'error': '请先完成球场检测或手动标注'}), 400
+
     template_arg = str(TEMPLATES / f'_auto_{video_path.stem}.png') if has_template else str(TEMPLATES / 'demo.png')
 
-    env = os.environ.copy()
-    env['PATH'] = f"{PROJECT_ROOT / '.local' / 'bin'}:{env.get('PATH', '')}"
-
-    cmd = [
-        _venv_python, str(PROJECT_ROOT / 'main.py'),
-        '--video-path', str(video_path),
-        '--template-path', template_arg,
-        '--output-dir', str(save_dir),
-        '--display', 'false',
-        '--language', language,
-        '--pose-family', pose_family,
-        '--yolo-pose-model', str(WEIGHTS / 'yolo11n-pose.pt'),
-        '--ball-model', str(WEIGHTS / 'yolo11s-ball.pt'),
-        '--visualize-positions', 'true',
-        '--performance-stats',
-    ]
+    if analysis_strategy == 'hybrid':
+        cmd = [
+            _venv_python, str(PROJECT_ROOT / 'scripts' / 'hybrid_pipeline.py'),
+            '--video-path', str(video_path),
+            '--template-path', template_arg,
+            '--output-dir', str(save_dir),
+            '--language', language,
+            '--pose-model', str(WEIGHTS / 'yolo11n-pose.pt'),
+            '--ball-model', str(WEIGHTS / 'yolo11s-ball.pt'),
+            '--proxy-height', '720',
+        ]
+    else:
+        cmd = [
+            _venv_python, str(PROJECT_ROOT / 'main.py'),
+            '--video-path', str(video_path),
+            '--template-path', template_arg,
+            '--output-dir', str(save_dir),
+            '--display', 'false',
+            '--language', language,
+            '--pose-family', pose_family,
+            '--yolo-pose-model', str(WEIGHTS / 'yolo11n-pose.pt'),
+            '--ball-model', str(WEIGHTS / 'yolo11s-ball.pt'),
+            '--visualize-positions', 'true',
+            '--performance-stats',
+        ]
 
     job_id = video_path.stem
+    current_job = jobs.get(job_id)
+    if current_job and current_job.get('status') in ('pending', 'running', 'reencoding'):
+        return jsonify({'error': '该视频正在分析中', 'job_id': job_id}), 409
+
+    log_path = save_dir / 'analysis.log'
     jobs[job_id] = {
         'status': 'pending',
         'progress': 0,
         'message': '准备启动...',
         'video_name': video_name,
         'save_dir': str(save_dir),
+        'log_path': str(log_path),
+        'analysis_strategy': analysis_strategy,
     }
 
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, cwd=str(PROJECT_ROOT), env=env)
+    log_handle = open(log_path, 'w', encoding='utf-8')
+    try:
+        proc = subprocess.Popen(cmd, stdout=log_handle, stderr=subprocess.STDOUT,
+                                text=True, cwd=str(PROJECT_ROOT))
+    except Exception:
+        log_handle.close()
+        raise
     jobs[job_id]['proc'] = proc
     jobs[job_id]['status'] = 'running'
 
@@ -261,8 +463,17 @@ def api_analyze():
             pass
 
         while job['status'] == 'running' and proc.poll() is None:
+            hybrid_status_file = os.path.join(job['save_dir'], 'hybrid_status.json')
+            if job.get('analysis_strategy') == 'hybrid' and os.path.exists(hybrid_status_file):
+                try:
+                    with open(hybrid_status_file, encoding='utf-8') as status_handle:
+                        hybrid_status = json.load(status_handle)
+                    job['progress'] = int(hybrid_status.get('progress', job['progress']))
+                    job['message'] = hybrid_status.get('message', job['message'])
+                except (OSError, ValueError, TypeError):
+                    pass
             # 通过 detections.jsonl 行数估算进度
-            if os.path.exists(detections_file):
+            if job.get('analysis_strategy') != 'hybrid' and os.path.exists(detections_file):
                 try:
                     with open(detections_file) as f:
                         count = sum(1 for _ in f)
@@ -275,6 +486,7 @@ def api_analyze():
             time.sleep(1.5)
 
         proc.wait()
+        log_handle.close()
 
         if proc.returncode == 0:
             job['status'] = 'reencoding'
@@ -286,13 +498,14 @@ def api_analyze():
             sd = str(save_dir)
             raw_video = os.path.join(sd, f'detect_{vs}.mp4')
             h264_video = os.path.join(sd, f'detect_{vs}_h264.mp4')
-            ffmpeg_bin = os.path.expanduser('~/.local/bin/ffmpeg')
+            ffmpeg_bin = find_executable('ffmpeg')
 
             try:
+                if not ffmpeg_bin:
+                    raise RuntimeError('ffmpeg not found')
                 subprocess.run([
                     ffmpeg_bin, '-y', '-i', raw_video,
-                    '-c:v', 'libx264', '-preset', 'fast', '-crf', '23',
-                    '-movflags', '+faststart', h264_video,
+                    *h264_encode_args(23), '-movflags', '+faststart', h264_video,
                 ], check=True, capture_output=True, timeout=300)
                 # 用 H.264 版本替换
                 if os.path.exists(h264_video) and os.path.getsize(h264_video) > 0:
@@ -318,18 +531,11 @@ def api_analyze():
                 except:
                     pass
 
-            job['result'] = {
-                'video_name': vs,
-                'output_video': f'/api/output/{vs}/detect_{vs}.mp4',
-                'detections': f'/api/output/{vs}/detections.jsonl',
-                'heatmap': f'/api/output/{vs}/position_visualizations/heatmaps/match_heatmap.png',
-                'scatter': f'/api/output/{vs}/position_visualizations/scatter_plots/match_scatter.png',
-                'preview': f'/api/output/{vs}/auto_court_preview.png',
-                'rally_count': rally_count,
-            }
+            job['result'] = _result_payload(video_path)
         else:
             job['status'] = 'error'
             job['message'] = f'分析失败 (exit={proc.returncode})'
+            job['error'] = _tail(log_path)
 
     threading.Thread(target=track_progress, daemon=True).start()
     return jsonify({'ok': True, 'job_id': job_id})
@@ -346,18 +552,22 @@ def api_status(job_id):
         'progress': job.get('progress', 0),
         'message': job.get('message', ''),
         'result': job.get('result'),
+        'error': job.get('error'),
     })
 
 
 @app.route('/api/clip', methods=['POST'])
 def api_clip():
     """生成回合剪辑视频"""
-    data = request.json
+    data = request.get_json(silent=True) or {}
     video_name = data.get('video')
     mode = data.get('mode', 'highlights')
     padding = data.get('padding', 1.5)
+    clip_source = data.get('source', 'original')
 
-    video_path = VIDEOS / video_name
+    video_path = _video_path(video_name)
+    if not video_path:
+        return jsonify({'error': '视频不存在'}), 404
     save_dir = OUTPUTS / video_path.stem
     rally_file = save_dir / 'rally_segments.json'
 
@@ -367,12 +577,10 @@ def api_clip():
     clip_output_dir = save_dir / 'clips'
     clip_output_dir.mkdir(exist_ok=True)
 
-    env = os.environ.copy()
-    env['PATH'] = f"{os.path.expanduser('~/.local/bin')}:{env.get('PATH', '')}"
-
-    # 优先使用标注视频（有分析叠加层），否则回退到原始视频
+    # Hybrid analysis keeps timestamps aligned, so final highlights should use
+    # the original high-quality source unless the user requests overlays.
     analyzed_video = save_dir / f'detect_{video_path.stem}.mp4'
-    source_video = analyzed_video if analyzed_video.exists() else video_path
+    source_video = analyzed_video if clip_source == 'annotated' and analyzed_video.exists() else video_path
 
     cmd = [
         _venv_python, str(PROJECT_ROOT / 'clip_video.py'),
@@ -384,7 +592,9 @@ def api_clip():
     ]
 
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300, cwd=str(PROJECT_ROOT), env=env)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300, cwd=str(PROJECT_ROOT))
+        if r.returncode != 0:
+            return jsonify({'error': (r.stderr or r.stdout or '剪辑失败')[-2000:]}), 500
         print(r.stdout)
 
         # 查找生成的剪辑文件
@@ -403,11 +613,37 @@ def api_clip():
         return jsonify({'error': str(e)}), 500
 
 
+@app.route('/api/heatmap-compose', methods=['POST'])
+def api_heatmap_compose():
+    data = request.get_json(silent=True) or {}
+    video_path = _video_path(data.get('video'))
+    if not video_path:
+        return jsonify({'error': '视频不存在'}), 404
+    focuses = data.get('focuses') or []
+    allowed = {'N0', 'N1', 'F0', 'F1'}
+    if not focuses or any(item not in allowed for item in focuses):
+        return jsonify({'error': '请至少选择一个有效焦点'}), 400
+    focuses = [slot for slot in ('N0', 'N1', 'F0', 'F1') if slot in focuses]
+    save_dir = OUTPUTS / video_path.stem
+    detections = save_dir / 'detections.jsonl'
+    if not detections.is_file():
+        return jsonify({'error': '分析数据不存在'}), 404
+    focus_key = '_'.join(focuses)
+    filename = f'custom_overlay_{focus_key}.png'
+    output = save_dir / 'position_visualizations' / 'heatmaps' / filename
+    cmd = [_venv_python, str(PROJECT_ROOT / 'scripts' / 'compose_heatmap.py'),
+           '--detections', str(detections), '--output', str(output), '--focuses', *focuses]
+    result = subprocess.run(cmd, capture_output=True, text=True, cwd=str(PROJECT_ROOT), timeout=120)
+    if result.returncode != 0:
+        return jsonify({'error': (result.stderr or result.stdout or '热力图生成失败')[-1500:]}), 500
+    return jsonify({'ok': True, 'url': f'/api/output/{video_path.stem}/position_visualizations/heatmaps/{filename}'})
+
+
 @app.route('/api/output/<video_name>/<path:subpath>')
 def serve_output(video_name, subpath):
     """提供输出文件，支持视频 Range 请求"""
-    filepath = OUTPUTS / video_name / subpath
-    if not filepath.exists():
+    filepath = _safe_output_path(video_name, subpath)
+    if not filepath or not filepath.is_file():
         return jsonify({'error': f'文件不存在: {subpath}'}), 404
     if filepath.suffix in ('.mp4', '.webm'):
         return send_file(str(filepath), mimetype='video/mp4', conditional=True)
@@ -419,6 +655,8 @@ def serve_output(video_name, subpath):
 @app.route('/api/template/<video_name>')
 def serve_template_image(video_name):
     """提供模板图片（用于手动标注）"""
+    if Path(video_name).name != video_name:
+        return jsonify({'error': '非法视频名称'}), 400
     template = TEMPLATES / f'_auto_{video_name}.png'
     if template.exists():
         return send_file(str(template))
@@ -432,12 +670,59 @@ def serve_template_image(video_name):
 @app.route('/api/output/<video_name>/<path:subpath>', methods=['DELETE'])
 def delete_output(video_name, subpath):
     """删除某个输出文件或整个输出目录"""
-    filepath = OUTPUTS / video_name / subpath
+    filepath = _safe_output_path(video_name, subpath)
+    if not filepath:
+        return jsonify({'error': '非法路径'}), 400
     if filepath.is_dir():
         shutil.rmtree(str(filepath))
     elif filepath.exists():
         filepath.unlink()
     return jsonify({'ok': True})
+
+
+@app.route('/api/output/<video_name>', methods=['DELETE'])
+def delete_output_directory(video_name):
+    filepath = _safe_output_path(video_name)
+    if not filepath:
+        return jsonify({'error': '非法路径'}), 400
+    if filepath.is_dir():
+        shutil.rmtree(filepath)
+    return jsonify({'ok': True})
+
+
+@app.route('/api/diagnostics')
+def api_diagnostics():
+    """Report whether the local runtime is ready before a long analysis."""
+    models = {
+        'ball': WEIGHTS / 'yolo11s-ball.pt',
+        'pose': WEIGHTS / 'yolo11n-pose.pt',
+    }
+    cuda = {'available': False, 'device': None}
+    try:
+        import torch
+        cuda['available'] = bool(torch.cuda.is_available())
+        if cuda['available']:
+            cuda['device'] = torch.cuda.get_device_name(0)
+    except Exception:
+        pass
+    return jsonify({
+        'python': _venv_python,
+        'ffmpeg': find_executable('ffmpeg'),
+        'ffprobe': find_executable('ffprobe'),
+        'models': {name: path.is_file() for name, path in models.items()},
+        'cuda': cuda,
+        'video_encoder': preferred_h264_encoder(),
+        'max_upload_gb': MAX_UPLOAD_GB,
+        'upload_policy': UPLOAD_POLICY,
+        'processing_benchmark': {
+            'hardware': 'RTX 5060 Ti 16GB',
+            'profile': '720p players + original shuttlecock, 30fps',
+            'measured_parallel_factor': 1.03,
+            'estimate_range': [1.2, 1.5],
+            'full_mode_range': [1.8, 2.4],
+        },
+        'ready': bool(find_executable('ffmpeg') and models['ball'].is_file()),
+    })
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -456,10 +741,5 @@ if __name__ == '__main__':
     p.add_argument('--host', default='127.0.0.1')
     args = p.parse_args()
 
-    print(f'''
-╔══════════════════════════════════════════╗
-║  🏸  Good Badminton Web Frontend       ║
-║  打开浏览器访问: http://{args.host}:{args.port}  ║
-╚══════════════════════════════════════════╝
-''')
+    print(f"Good Badminton Web UI: http://{args.host}:{args.port}")
     app.run(host=args.host, port=args.port, debug=False)

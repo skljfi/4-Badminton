@@ -58,10 +58,19 @@ def detect_court(template_path, save_dir):
         # 自动检测失败，保存 debug 图
         preview = render_auto_court_preview(base_image, None, None, auto_debug)
         cv2.imwrite(preview_path, preview)
+        # Broadcast-view fallback: provide an editable trapezoid instead of
+        # forcing the user to place four points from scratch.
+        suggested_corners = [
+            (int(w * 0.35), int(h * 0.44)),
+            (int(w * 0.66), int(h * 0.44)),
+            (int(w * 0.81), int(h * 0.92)),
+            (int(w * 0.19), int(h * 0.92)),
+        ]
         return {
             'success': False,
-            'error': '自动检测失败，需要手动标注球场',
+            'error': '自动检测置信度不足，请调整默认标定框后确认',
             'preview_path': preview_path,
+            'suggested_corners': suggested_corners,
         }
 
 

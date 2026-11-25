@@ -2,8 +2,8 @@
 
 <div align="center">
 
-[![GitHub stars](https://img.shields.io/github/stars/qwpyyx/Good-Badminton?style=social)](https://github.com/qwpyyx/Good-Badminton/stargazers)
-[![GitHub license](https://img.shields.io/github/license/qwpyyx/Good-Badminton)](https://github.com/qwpyyx/Good-Badminton/blob/main/LICENSE)
+[![GitHub stars](https://img.shields.io/github/stars/skljfi/4-Badminton?style=social)](https://github.com/skljfi/4-Badminton/stargazers)
+[![GitHub license](https://img.shields.io/github/license/skljfi/4-Badminton)](https://github.com/skljfi/4-Badminton/blob/main/LICENSE)
 
 **基于计算机视觉的羽毛球比赛视频分析工具 | 一键 Web 界面，告别命令行**
 
@@ -33,8 +33,8 @@
 
 ```bash
 # 克隆仓库
-git clone https://github.com/qwpyyx/Good-Badminton.git
-cd Good-Badminton
+git clone https://github.com/skljfi/4-Badminton.git
+cd 4-Badminton
 
 # 创建虚拟环境并安装依赖
 python3 -m venv .venv
@@ -45,6 +45,41 @@ pip install -r requirements.txt
 # 下载: https://evermeet.cx/ffmpeg/
 # 解压放到 ~/.local/bin/ 并加入 PATH
 ```
+
+也可以使用本仓库提供的一键脚本（会自动选择 NVIDIA CUDA 12.8 或 CPU 版 PyTorch）：
+
+```bash
+# Ubuntu / Debian（先确保已安装 python3-venv 和 ffmpeg）
+bash scripts/setup_linux.sh
+bash scripts/run_linux.sh
+```
+
+```powershell
+# Windows PowerShell
+powershell -ExecutionPolicy Bypass -File scripts/setup_windows.ps1
+powershell -ExecutionPolicy Bypass -File scripts/run_windows.ps1
+```
+
+Windows 用户也可以直接双击 `install.bat`：安装器会显示 GPU/CPU 环境预计大小、所选磁盘
+剩余空间，并允许自行选择安装位置；安装后双击目标目录中的 `start.bat` 即可启动。GPU
+环境实测约 10GB（安装器要求 12GB、建议 20GB），CPU 环境要求约 4GB、建议 10GB。
+
+Linux 用户运行 `chmod +x install.sh && ./install.sh`，按提示输入安装位置；安装完成后运行
+目标目录中的 `./start.sh`。Linux 安装器同样会检测 GPU/CPU、检查磁盘空间并自动选择最快源。
+
+WebUI 顶部的“本机环境”会检查 FFmpeg 和必要模型是否就绪。分析失败时，详细日志保存在
+`outputs/<视频名>/analysis.log`。
+
+WebUI 会根据项目盘剩余空间自动计算上传限制：至少预留 20GB/5% 磁盘，并按分析文件可能
+膨胀至输入 8 倍估算；实际推荐上限封顶为 10GB。可在启动前通过环境变量
+`GOOD_BADMINTON_MAX_UPLOAD_GB` 手动下调或提高，但仍不会超过安全磁盘上限。
+
+WebUI 会根据视频时长显示处理耗时区间。本机 RTX 5060 Ti 的混合分析并行推理实测约为
+源视频时长的 1.03 倍；计入代理转码、合并渲染和图表后采用 1.2–1.5 倍估算。原画完整
+模式仍按 1.8–2.4 倍估算。
+
+一键脚本会把虚拟环境、依赖缓存、模型缓存、临时文件及运行配置全部保存在项目目录的
+`.venv/`、`.cache/`、`weights/` 和 `.runtime/` 中，不占用系统盘作为持久存储。
 
 ### 2. 下载模型权重
 
@@ -111,6 +146,8 @@ python main.py --video-path videos/demo.mp4
 - **球场坐标映射** — 自动/手动标注球场，将图像坐标映射到标准球场坐标
 - **自适应球场颜色** — 自动识别绿/红/橙/蓝等不同颜色的球场地板
 - **球员追踪** — 分别追踪上下半场球员，记录移动轨迹
+- **自动人数识别** — 连续多帧投票判断单打/双打，并以 N0/N1/F0/F1 维持 2/4 名球员身份
+- **混合分析模式** — 720p 代理分析人物、原画裁剪分析羽毛球，再按原始帧号合并（WebUI 默认）
 - **回合检测** — 根据球场视图自动判断回合开始和结束
 - **运动统计** — 移动距离、速度、最大速度、回合数量
 - **可视化输出** — 带骨架、轨迹、统计覆盖层的标注视频 (H.264)

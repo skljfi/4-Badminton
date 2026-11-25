@@ -9,6 +9,7 @@ from matplotlib.colors import LinearSegmentedColormap
 import seaborn as sns
 from collections import defaultdict
 import matplotlib.font_manager as fm
+from .slot_scatter import load_slot_points, movement_summary
 
 # 设置全局绘图风格为深色
 plt.style.use('dark_background')
@@ -501,6 +502,16 @@ class PlayerPositionVisualizer:
             
     def _generate_heatmap(self, upper_df, lower_df, filename):
         """Generate heatmap"""
+        frames = pd.concat([upper_df.get('frame', pd.Series(dtype=float)),
+                            lower_df.get('frame', pd.Series(dtype=float))]).dropna()
+        frame_min = int(frames.min()) if not frames.empty else None
+        frame_max = int(frames.max()) if not frames.empty else None
+        slot_points = load_slot_points(self.detections_path, frame_min, frame_max,
+                                       self.court_width, self.court_length)
+        if any(slot_points.values()):
+            self._generate_slot_heatmap(slot_points, filename)
+            return
+
         plt.figure(figsize=(10, 16), facecolor='#1a1a1a')  # 设置深色背景
         
         # 在深色背景中创建更好的颜色映射 - 从透明到鲜明的颜色
@@ -564,6 +575,60 @@ class PlayerPositionVisualizer:
         plt.close()
         
         print(f"热力图已保存至: {save_path}")
+
+    def _draw_court_axis(self, ax, slot=None):
+        width, length, service, back = self.court_width, self.court_length, 1.98, 0.76
+        line = self.court_line_color
+        ax.plot([0, width, width, 0, 0], [0, 0, length, length, 0], color=line, lw=2)
+        ax.axhline(length / 2, color=line, lw=2, ls='--')
+        ax.axhline(length / 2 - service, color=line, lw=1.5)
+        ax.axhline(length / 2 + service, color=line, lw=1.5)
+        ax.axhline(back, color=line, lw=1.5)
+        ax.axhline(length - back, color=line, lw=1.5)
+        ax.plot([width / 2, width / 2], [0, length / 2 - service], color=line, lw=1.5)
+        ax.plot([width / 2, width / 2], [length / 2 + service, length], color=line, lw=1.5)
+        ax.set_xlim(0, width)
+        ax.set_ylim(length, 0)
+        ax.set_aspect('equal')
+        ax.tick_params(colors='white', labelsize=8)
+
+    def _generate_slot_heatmap(self, slot_points, filename):
+        present = [slot for slot in ('N0', 'N1', 'F0', 'F1') if slot_points.get(slot)]
+        active = list(('N0', 'N1', 'F0', 'F1')) if len(present) >= 3 else present
+        active = active or ['N0']
+        if len(active) == 1:
+            fig, axis = plt.subplots(1, 1, figsize=(6, 10), facecolor='#1a1a1a')
+            axes = [axis]
+        elif len(active) == 2:
+            fig, axes_raw = plt.subplots(1, 2, figsize=(12, 10), facecolor='#1a1a1a')
+            axes = list(axes_raw)
+        else:
+            fig, axes_raw = plt.subplots(2, 2, figsize=(12, 18), facecolor='#1a1a1a')
+            axes = list(axes_raw.flat)
+        styles = {
+            'N0': '#ff5d5d', 'N1': '#ffb347', 'F0': '#55c2ff', 'F1': '#c77dff',
+        }
+        for focus_index, (ax, slot) in enumerate(zip(axes, active), 1):
+            ax.set_facecolor('#090909')
+            self._draw_court_axis(ax)
+            points = slot_points.get(slot, [])
+            color = styles[slot]
+            if len(points) >= 5:
+                cmap = LinearSegmentedColormap.from_list(slot + '_heat', [(0, 0, 0, 0), color])
+                sns.kdeplot(x=[p[1] for p in points], y=[p[2] for p in points],
+                            fill=True, levels=12, thresh=0.04, bw_adjust=0.65,
+                            cmap=cmap, ax=ax, clip=((0, self.court_width), (0, self.court_length)))
+            elif points:
+                ax.scatter([p[1] for p in points], [p[2] for p in points], color=color, s=18)
+            ax.set_title(f'焦点 {focus_index} · {len(points)}帧', color=color, fontsize=13, fontproperties=chinese_font)
+            ax.set_xlabel('场地宽度（米）', color='white', fontproperties=chinese_font)
+            ax.set_ylabel('场地长度（米）', color='white', fontproperties=chinese_font)
+        fig.suptitle(f'{len(active)} 个独立焦点热力图', color='white', fontsize=18, fontproperties=chinese_font)
+        fig.tight_layout(rect=(0, 0, 1, 0.97))
+        save_path = os.path.join(self.output_dir, 'heatmaps', filename)
+        fig.savefig(save_path, dpi=220, bbox_inches='tight', facecolor=fig.get_facecolor())
+        plt.close(fig)
+        print(f"四人热力图已保存至: {save_path}")
             
     # 注意：这个方法被新的_calculate_player_stats(self, positions, times)方法替代
     # 保留此方法是为了兼容性，但不再使用
@@ -669,6 +734,16 @@ class PlayerPositionVisualizer:
     
     def _generate_scatter_plot(self, upper_df, lower_df, filename):
         """Generate scatter plot"""
+        frames = pd.concat([upper_df.get('frame', pd.Series(dtype=float)),
+                            lower_df.get('frame', pd.Series(dtype=float))]).dropna()
+        frame_min = int(frames.min()) if not frames.empty else None
+        frame_max = int(frames.max()) if not frames.empty else None
+        slot_points = load_slot_points(self.detections_path, frame_min, frame_max,
+                                       self.court_width, self.court_length)
+        if any(slot_points.values()):
+            self._generate_slot_scatter_plot(slot_points, filename)
+            return
+
         plt.figure(figsize=(10, 16), facecolor='#1a1a1a')  # 设置深色背景
         
         # Create court background
@@ -761,6 +836,39 @@ class PlayerPositionVisualizer:
         plt.close()
         
         print(f"散点图已保存至: {save_path}")
+
+    def _generate_slot_scatter_plot(self, slot_points, filename):
+        """Draw each automatically identified player as a separate series."""
+        plt.figure(figsize=(10, 16), facecolor='#1a1a1a')
+        self._draw_court()
+        styles = {
+            'N0': ('#ff5d5d', 'o'),
+            'N1': ('#ffb347', 's'),
+            'F0': ('#55c2ff', '^'),
+            'F1': ('#c77dff', 'D'),
+        }
+        focus_names = {slot: f'焦点 {index}' for index, slot in enumerate(('N0','N1','F0','F1'), 1)}
+        for slot, points in slot_points.items():
+            if not points:
+                continue
+            stats = movement_summary(points, self.fps, self.MAX_SPEED, self.MIN_MOVEMENT)
+            color, marker = styles[slot]
+            plt.scatter([point[1] for point in points], [point[2] for point in points],
+                        alpha=0.65, s=24, marker=marker, color=color,
+                        label=f"{focus_names[slot]} · {stats['distance']:.1f}米 · {stats['samples']}帧")
+
+        plt.xlim(0, self.court_width)
+        plt.ylim(self.court_length, 0)
+        plt.title('独立焦点位置散点图', color='white', fontsize=14, fontproperties=chinese_font)
+        plt.xlabel('场地宽度 (米)', color='white', fontproperties=chinese_font)
+        plt.ylabel('场地长度 (米)', color='white', fontproperties=chinese_font)
+        plt.tick_params(colors='white')
+        plt.legend(loc='upper right', facecolor='#333333', edgecolor='#666666',
+                   labelcolor='white', prop=chinese_font)
+        save_path = os.path.join(self.output_dir, 'scatter_plots', filename)
+        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+        plt.close()
+        print(f"四人散点图已保存至: {save_path}")
     
     def visualize(self):
         """Execute visualization processing"""

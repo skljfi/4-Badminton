@@ -50,15 +50,28 @@ class ShuttlecockTracker:
 
     def detect_ball(self, frame, conf=0.18, roi_corners=None):
         t0 = time.time()
+        inference_frame = frame
+        offset = (0, 0)
+        if roi_corners is not None:
+            x1, y1 = roi_corners[0]
+            x2, y2 = roi_corners[1]
+            height, width = frame.shape[:2]
+            pad_x = int((x2 - x1) * 0.08)
+            pad_y = int((y2 - y1) * 0.08)
+            crop_x1, crop_y1 = max(0, x1 - pad_x), max(0, y1 - pad_y)
+            crop_x2, crop_y2 = min(width, x2 + pad_x), min(height, y2 + pad_y)
+            if crop_x2 > crop_x1 and crop_y2 > crop_y1:
+                inference_frame = frame[crop_y1:crop_y2, crop_x1:crop_x2]
+                offset = (crop_x1, crop_y1)
         try:
-            ball_results = self.yolo_ball_model(frame, conf=conf, device=self.ultra_device, verbose=False)[0]
+            ball_results = self.yolo_ball_model(inference_frame, conf=conf, device=self.ultra_device, verbose=False)[0]
         except TypeError:
-            ball_results = self.yolo_ball_model(frame, conf=conf, verbose=False)[0]
+            ball_results = self.yolo_ball_model(inference_frame, conf=conf, verbose=False)[0]
 
         if self.show_performance_stats:
             print(f"YOLO shuttlecock inference took {time.time() - t0:.2f} sec")
 
-        candidates = self._extract_candidates(ball_results, frame.shape, roi_corners)
+        candidates = self._extract_candidates(ball_results, frame.shape, roi_corners, offset)
         selected = self._select_candidate(candidates)
         self.last_candidate = selected
         self.last_detection = {
@@ -92,7 +105,7 @@ class ShuttlecockTracker:
         self.last_detection["image"] = list(point)
         return list(point)
 
-    def _extract_candidates(self, ball_results, frame_shape, roi_corners):
+    def _extract_candidates(self, ball_results, frame_shape, roi_corners, offset=(0, 0)):
         boxes = ball_results.boxes
         if boxes is None or boxes.xywh.shape[0] < 1:
             return []
@@ -104,6 +117,8 @@ class ShuttlecockTracker:
         candidates = []
         for box, confidence in zip(xywh, confidences):
             center_x, center_y, width, height = [float(value) for value in box]
+            center_x += offset[0]
+            center_y += offset[1]
             if width <= 0 or height <= 0:
                 continue
 

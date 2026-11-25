@@ -26,6 +26,10 @@ def main():
     parser.add_argument('--visualize-positions', choices=['true', 'false'], default='true', help='是否生成球员位置热力图和散点图，默认 true')
     parser.add_argument('--audio', choices=['true', 'false'], default='true', help='是否保留原视频音频，默认 true')
     parser.add_argument('--language', default='zh', choices=['zh', 'en'], help='选择界面语言 (zh/en)')
+    parser.add_argument('--analysis-mode', default='full', choices=['full', 'players', 'shuttle'],
+                        help='分析模式：完整、仅人物或仅羽毛球')
+    parser.add_argument('--detections-name', default='detections.jsonl', help='逐帧 JSONL 输出文件名')
+    parser.add_argument('--write-video', choices=['true', 'false'], default='true', help='是否生成标注视频')
     args = parser.parse_args()
 
     load_runtime_dependencies()
@@ -52,13 +56,16 @@ def main():
         pose_mode=args.pose_mode,
         pose_family=args.pose_family,
         yolo_pose_model=args.yolo_pose_model,
-        show_pose_roi=args.pose_roi == 'true'
+        show_pose_roi=args.pose_roi == 'true',
+        analysis_mode=args.analysis_mode,
+        detections_filename=args.detections_name,
+        write_video=args.write_video == 'true',
     )
 
     system.keep_audio = args.audio == 'true'
     system.process_video()
 
-    if args.visualize_positions == 'true':
+    if args.visualize_positions == 'true' and args.analysis_mode != 'shuttle':
         print("\n开始生成球员位置可视化...")
         analyze_player_positions(system.detections_path, os.path.join(system.save_dir, 'position_visualizations'), fps=system.fps)
         print("球员位置可视化完成")

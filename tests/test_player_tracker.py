@@ -1,0 +1,76 @@
+import unittest
+
+from badminton_analysis.tracking.player import PlayerTracker
+
+
+class MemoryWriter:
+    def __init__(self):
+        self.records = []
+
+    def write(self, record):
+        self.records.append(record)
+
+    def close(self):
+        pass
+
+
+class PlayerTrackerTest(unittest.TestCase):
+    def make_tracker(self):
+        writer = MemoryWriter()
+        tracker = PlayerTracker(
+            corners=[(0, 0), (100, 0), (100, 100), (0, 100)],
+            threshold=50,
+            detection_writer=writer,
+            fps=30,
+        )
+        return tracker, writer
+
+    def update(self, tracker, frame, centroids):
+        tracker.update(frame, centroids, [0, 0], {}, {}, frame)
+
+    def test_detects_doubles_and_emits_four_slots(self):
+        tracker, writer = self.make_tracker()
+        for frame in range(1, 13):
+            self.update(tracker, frame, [(25 + frame, 25), (70 - frame, 30),
+                                         (30 + frame, 70), (75 - frame, 75)])
+
+        self.assertEqual(tracker.get_match_format()["type"], "doubles")
+        self.assertEqual(tracker.get_match_format()["player_count"], 4)
+        self.assertTrue(all(tracker.players[slot] is not None for slot in tracker.SLOT_NAMES))
+        self.assertEqual(writer.records[-1]["schema_version"], "1.1")
+        self.assertTrue(all(slot in writer.records[-1]["players"] for slot in tracker.SLOT_NAMES))
+
+    def test_detects_singles(self):
+        tracker, _writer = self.make_tracker()
+        for frame in range(1, 11):
+            self.update(tracker, frame, [(40, 25), (60, 75)])
+
+        self.assertEqual(tracker.get_match_format()["type"], "singles")
+        self.assertEqual(tracker.get_match_format()["player_count"], 2)
+        self.assertIsNone(tracker.players["N1"])
+        self.assertIsNone(tracker.players["F1"])
+
+    def test_ignores_occasional_extra_detections(self):
+        tracker, _writer = self.make_tracker()
+        for frame in range(1, 11):
+            points = [(40, 25), (60, 75)]
+            if frame in (3, 7):
+                points += [(70, 30), (30, 70)]
+            self.update(tracker, frame, points)
+
+        self.assertEqual(tracker.get_match_format()["type"], "singles")
+        self.assertEqual(tracker.get_match_format()["player_count"], 2)
+
+    def test_detects_single_focus_training(self):
+        tracker, _writer = self.make_tracker()
+        for frame in range(1, 11):
+            self.update(tracker, frame, [(40 + frame / 2, 75)])
+
+        self.assertEqual(tracker.get_match_format()["type"], "solo")
+        self.assertEqual(tracker.get_match_format()["player_count"], 1)
+        self.assertIsNotNone(tracker.players["F0"])
+        self.assertIsNone(tracker.players["N0"])
+
+
+if __name__ == "__main__":
+    unittest.main()

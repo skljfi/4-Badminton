@@ -2,6 +2,7 @@
 """Good-Badminton Web 前端"""
 
 import os, sys, json, time, subprocess, shutil, re, unicodedata, ast
+from datetime import datetime
 from pathlib import Path
 from flask import Flask, request, jsonify, send_file
 from badminton_analysis.runtime import find_executable, h264_encode_args, preferred_h264_encoder, python_executable
@@ -579,11 +580,12 @@ def api_clip():
     data = request.get_json(silent=True) or {}
     video_name = data.get('video')
     mode = data.get('mode', 'highlights')
-    clip_source = data.get('source', 'original')
+    clip_style = data.get('style', data.get('source', 'original'))
+    overwrite = bool(data.get('overwrite', False))
     if mode not in {'highlights', 'clips'}:
         return jsonify({'error': '不支持的剪辑模式'}), 400
-    if clip_source not in {'original', 'annotated'}:
-        return jsonify({'error': '不支持的视频来源'}), 400
+    if clip_style not in {'original', 'annotated', 'review'}:
+        return jsonify({'error': '不支持的导出风格'}), 400
     try:
         padding = max(0.0, min(10.0, float(data.get('padding', 1.5))))
     except (TypeError, ValueError):
@@ -599,20 +601,20 @@ def api_clip():
         return jsonify({'error': '还没有回合检测数据，请先运行分析'}), 400
     with open(rally_file, encoding='utf-8-sig') as handle:
         rally_data = json.load(handle)
-    if rally_data.get('segmentation') == 'scene-cuts-fixed-camera':
+    if str(rally_data.get('segmentation', '')).endswith('fixed-camera'):
         # Edited fixed-camera clips already contain complete rally boundaries;
         # padding would duplicate several seconds around every hard cut.
         padding = 0.0
 
-    # Keep original and annotated clips separate. Reusing the same file names
-    # made browsers serve a cached original clip after an annotated request.
-    clip_output_dir = save_dir / 'clips' / clip_source
+    # Every visual style owns a separate directory and can never overwrite a
+    # different style. Non-overwrite runs receive a timestamped filename.
+    clip_output_dir = save_dir / 'clips' / clip_style
     clip_output_dir.mkdir(parents=True, exist_ok=True)
 
     # Hybrid analysis keeps timestamps aligned, so final highlights should use
     # the original high-quality source unless the user requests overlays.
     analyzed_video = save_dir / f'detect_{video_path.stem}.mp4'
-    if clip_source == 'annotated':
+    if clip_style in {'annotated', 'review'}:
         if not analyzed_video.exists() or analyzed_video.stat().st_size == 0:
             return jsonify({'error': 'AI 标注视频不存在，请先完成分析'}), 400
         detections_file = save_dir / 'detections.jsonl'
@@ -622,6 +624,8 @@ def api_clip():
     else:
         source_video = video_path
 
+    version_suffix = '' if overwrite else datetime.now().strftime('_%Y%m%d_%H%M%S_%f')[:-3]
+
     cmd = [
         _venv_python, str(PROJECT_ROOT / 'clip_video.py'),
         '--video-path', str(source_video),
@@ -629,14 +633,15 @@ def api_clip():
         '--output-dir', str(clip_output_dir),
         '--mode', mode,
         '--padding', str(padding),
+        '--name-suffix', version_suffix,
     ]
-    if clip_source == 'annotated':
-        cmd.extend(['--detections', str(detections_file), '--enhance-annotated',
-                    '--audio-source', str(video_path)])
+    if clip_style in {'annotated', 'review'}:
+        cmd.extend(['--detections', str(detections_file), '--audio-source', str(video_path)])
+        cmd.append('--enhance-annotated' if clip_style == 'annotated' else '--enhance-review')
 
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace',
-                           timeout=300, cwd=str(PROJECT_ROOT))
+                           timeout=1800, cwd=str(PROJECT_ROOT))
         if r.returncode != 0:
             return jsonify({'error': (r.stderr or r.stdout or '剪辑失败')[-2000:]}), 500
         # Do not echo child output through the Windows console: mixed UTF-8 /
@@ -646,21 +651,24 @@ def api_clip():
         # Only return files produced by the requested mode. Do not mix stale
         # highlights and per-rally clips from previous requests.
         if mode == 'highlights':
-            clips = [clip_output_dir / 'highlights.mp4']
+            clips = [clip_output_dir / f'highlights{version_suffix}.mp4']
         else:
             rally_ids = [int(item['id']) for item in rally_data.get('rallies', [])]
-            clips = [clip_output_dir / f'rally_{rally_id:03d}.mp4' for rally_id in rally_ids]
+            clips = [clip_output_dir / f'rally_{rally_id:03d}{version_suffix}.mp4'
+                     for rally_id in rally_ids]
         clips = [clip for clip in clips if clip.exists() and clip.stat().st_size > 0]
         if not clips:
             return jsonify({'error': '剪辑未生成，请检查回合数据和视频文件'}), 500
         result = {
             'ok': True,
             'mode': mode,
-            'source': clip_source,
+            'style': clip_style,
+            'source': clip_style,
+            'overwrite': overwrite,
             'padding': padding,
             'clips': [{
                 'name': c.name,
-                'url': f'/api/output/{video_path.stem}/clips/{clip_source}/{c.name}?v={c.stat().st_mtime_ns}',
+                'url': f'/api/output/{video_path.stem}/clips/{clip_style}/{c.name}?v={c.stat().st_mtime_ns}',
                 'size_mb': round(c.stat().st_size / 1024 / 1024, 1),
             } for c in clips],
         }

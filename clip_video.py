@@ -177,8 +177,8 @@ def enhance_annotated_clip(input_path, output_path, records, fps, absolute_start
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     actual_fps = cap.get(cv2.CAP_PROP_FPS) or fps
     with tempfile.TemporaryDirectory() as tmp:
-        temp_avi = os.path.join(tmp, 'enhanced.avi')
-        writer = cv2.VideoWriter(temp_avi, cv2.VideoWriter_fourcc(*'MJPG'), actual_fps, (width, height))
+        temp_avi = os.path.join(tmp, 'enhanced.mp4')
+        writer = cv2.VideoWriter(temp_avi, cv2.VideoWriter_fourcc(*'mp4v'), actual_fps, (width, height))
         histories = {slot: deque(maxlen=max(12, int(actual_fps * .8))) for slot in SLOTS}
         previous = {}
         distances = {slot: 0.0 for slot in SLOTS}
@@ -211,6 +211,148 @@ def enhance_annotated_clip(input_path, output_path, records, fps, absolute_start
                     '-movflags', '+faststart', str(output_path)], output_path)
 
 
+def draw_short_trajectories(frame, record, histories):
+    players = record.get('players', {})
+    for slot in SLOTS:
+        point = (players.get(slot) or {}).get('image')
+        if point and len(point) >= 2:
+            histories[slot].append((int(point[0]), int(point[1])))
+        history = list(histories[slot])
+        for index, position in enumerate(history):
+            alpha = (index + 1) / max(1, len(history))
+            color = tuple(int(value * (.3 + .7 * alpha)) for value in SLOT_COLORS[slot])
+            cv2.circle(frame, position, max(2, int(2 + alpha * 3)), color, -1, cv2.LINE_AA)
+
+
+def draw_review_frame(frame, record, rally_id, histories, distances, grids,
+                      stance_history, progress, current_speed, max_speed):
+    draw_short_trajectories(frame, record, histories)
+    canvas = np.zeros((1280, 720, 3), dtype=np.uint8)
+    canvas[:] = (8, 12, 20)
+    for y in range(1280):
+        canvas[y, :, 0] = min(30, 8 + y // 90)
+
+    lime = (65, 245, 205)
+    cv2.putText(canvas, '4-BADMINTON  AI RALLY REVIEW', (28, 52),
+                cv2.FONT_HERSHEY_SIMPLEX, .78, lime, 2, cv2.LINE_AA)
+    cv2.putText(canvas, f'RALLY {rally_id:02d}  |  TACTICAL REPLAY', (29, 91),
+                cv2.FONT_HERSHEY_SIMPLEX, .56, (220, 230, 240), 1, cv2.LINE_AA)
+    stance = team_stance(record, 'N0', 'N1')
+    badge_color = (180, 95, 245) if stance == 'FRONT / BACK' else (40, 175, 245)
+    cv2.rectangle(canvas, (530, 67), (695, 106), badge_color, 2, cv2.LINE_AA)
+    cv2.putText(canvas, stance, (542, 93), cv2.FONT_HERSHEY_SIMPLEX, .43,
+                (255, 255, 255), 1, cv2.LINE_AA)
+
+    video = cv2.resize(frame, (720, 405), interpolation=cv2.INTER_AREA)
+    canvas[125:530, :] = video
+    cv2.line(canvas, (0, 530), (720, 530), lime, 2, cv2.LINE_AA)
+
+    draw_mini_court(canvas, record, 18, 565, 168, 300)
+    translucent_panel(canvas, (202, 565), (702, 865), .86)
+    cv2.putText(canvas, 'RALLY METRICS', (222, 600), cv2.FONT_HERSHEY_SIMPLEX,
+                .58, (255, 255, 255), 2, cv2.LINE_AA)
+    cv2.putText(canvas, f'P1 / P2   {team_stance(record, "N0", "N1")}', (222, 636),
+                cv2.FONT_HERSHEY_SIMPLEX, .46, SLOT_COLORS['N0'], 1, cv2.LINE_AA)
+    cv2.putText(canvas, f'P3 / P4   {team_stance(record, "F0", "F1")}', (222, 670),
+                cv2.FONT_HERSHEY_SIMPLEX, .46, SLOT_COLORS['F0'], 1, cv2.LINE_AA)
+    for index, slot in enumerate(SLOTS):
+        row, col = divmod(index, 2)
+        x = 222 + col * 236
+        y = 720 + row * 70
+        cv2.putText(canvas, f'P{index + 1}  DIST {distances[slot]:.1f}m', (x, y),
+                    cv2.FONT_HERSHEY_SIMPLEX, .43, SLOT_COLORS[slot], 1, cv2.LINE_AA)
+        cv2.putText(canvas, f'COVER {len(grids[slot]) * .25:.1f}m2', (x, y + 28),
+                    cv2.FONT_HERSHEY_SIMPLEX, .39, (205, 218, 232), 1, cv2.LINE_AA)
+    speed_text = f'{current_speed:.0f} km/h' if current_speed >= 40 else 'DATA LOW'
+    max_text = f'{max_speed:.0f} km/h' if max_speed >= 40 else '--'
+    cv2.putText(canvas, f'SHUTTLE  {speed_text}    MAX  {max_text}', (222, 842),
+                cv2.FONT_HERSHEY_SIMPLEX, .43, lime, 1, cv2.LINE_AA)
+
+    cv2.putText(canvas, 'FORMATION TIMELINE', (22, 915), cv2.FONT_HERSHEY_SIMPLEX,
+                .48, (220, 230, 240), 1, cv2.LINE_AA)
+    x0, y0, bar_w, bar_h = 22, 938, 676, 44
+    cv2.rectangle(canvas, (x0, y0), (x0 + bar_w, y0 + bar_h), (31, 42, 59), -1)
+    if stance_history:
+        for index, state in enumerate(stance_history):
+            left = x0 + int(index / len(stance_history) * bar_w * progress)
+            right = x0 + int((index + 1) / len(stance_history) * bar_w * progress)
+            color = (180, 95, 245) if state == 'FRONT / BACK' else (40, 175, 245)
+            cv2.rectangle(canvas, (left, y0), (max(left + 1, right), y0 + bar_h), color, -1)
+    cursor = x0 + int(np.clip(progress, 0, 1) * bar_w)
+    cv2.line(canvas, (cursor, y0 - 8), (cursor, y0 + bar_h + 8), (255, 255, 255), 3)
+    cv2.rectangle(canvas, (x0, y0), (x0 + bar_w, y0 + bar_h), (95, 112, 138), 1)
+    cv2.putText(canvas, 'PURPLE: FRONT/BACK   ORANGE: SIDE/SIDE', (22, 1017),
+                cv2.FONT_HERSHEY_SIMPLEX, .39, (175, 190, 208), 1, cv2.LINE_AA)
+    cv2.putText(canvas, 'LOCAL AI ANALYSIS  |  VISUAL ESTIMATES ONLY', (116, 1175),
+                cv2.FONT_HERSHEY_SIMPLEX, .47, (120, 142, 168), 1, cv2.LINE_AA)
+    cv2.putText(canvas, '4-BADMINTON', (247, 1230), cv2.FONT_HERSHEY_SIMPLEX,
+                .78, lime, 2, cv2.LINE_AA)
+    return canvas
+
+
+def enhance_review_clip(input_path, output_path, records, fps, absolute_start_frame,
+                        rally_id, rally_start_frame, rally_end_frame):
+    cap = cv2.VideoCapture(str(input_path))
+    actual_fps = cap.get(cv2.CAP_PROP_FPS) or fps
+    total = max(1, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
+    with tempfile.TemporaryDirectory() as tmp:
+        temp_avi = os.path.join(tmp, 'review.mp4')
+        writer = cv2.VideoWriter(temp_avi, cv2.VideoWriter_fourcc(*'mp4v'), actual_fps, (720, 1280))
+        histories = {slot: deque(maxlen=max(12, int(actual_fps * .8))) for slot in SLOTS}
+        previous = {}
+        distances = {slot: 0.0 for slot in SLOTS}
+        grids = {slot: set() for slot in SLOTS}
+        stance_history = []
+        previous_ball = None
+        max_speed = 0.0
+        last_record = None
+        last_record_frame = -999
+        local_frame = 0
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            absolute_frame = absolute_start_frame + local_frame
+            record = records.get(absolute_frame)
+            if rally_start_frame <= absolute_frame <= rally_end_frame and record is not None:
+                update_rally_metrics(record, previous, distances, grids)
+                last_record, last_record_frame = record, absolute_frame
+            show = (last_record is not None and rally_start_frame <= absolute_frame <= rally_end_frame
+                    and absolute_frame - last_record_frame <= 5)
+            if show:
+                stance = team_stance(last_record, 'N0', 'N1')
+                if stance != '--':
+                    stance_history.append(stance)
+                ball = (last_record.get('shuttlecock') or {}).get('image')
+                speed = 0.0
+                if ball and previous_ball is not None:
+                    gap = absolute_frame - previous_ball[2]
+                    pixels = float(np.hypot(float(ball[0]) - previous_ball[0],
+                                            float(ball[1]) - previous_ball[1]))
+                    # Only estimate from adjacent detections. Long gaps and
+                    # implausible teleports are detector switches, not speed.
+                    if 1 <= gap <= 2 and 2 <= pixels <= 180:
+                        speed = min(350.0, pixels / gap * actual_fps * .01 * 3.6)
+                        max_speed = max(max_speed, speed)
+                if ball:
+                    previous_ball = (float(ball[0]), float(ball[1]), absolute_frame)
+                progress = (local_frame + 1) / total
+                canvas = draw_review_frame(frame, last_record, rally_id, histories, distances, grids,
+                                           stance_history, progress, speed, max_speed)
+            else:
+                canvas = np.zeros((1280, 720, 3), dtype=np.uint8)
+                video = cv2.resize(frame, (720, 405), interpolation=cv2.INTER_AREA)
+                canvas[125:530, :] = video
+                cv2.putText(canvas, '4-BADMINTON  AI RALLY REVIEW', (28, 52),
+                            cv2.FONT_HERSHEY_SIMPLEX, .78, (65, 245, 205), 2, cv2.LINE_AA)
+            writer.write(canvas)
+            local_frame += 1
+        cap.release()
+        writer.release()
+        run_ffmpeg([find_ffmpeg(), '-y', '-i', temp_avi, *h264_encode_args(22),
+                    '-movflags', '+faststart', str(output_path)], output_path)
+
+
 def mux_original_audio(video_path, audio_source, start, duration, output_path):
     if not audio_source:
         return
@@ -226,7 +368,8 @@ def mux_original_audio(video_path, audio_source, start, duration, output_path):
 
 
 def clip_clips(video_path, rallies, output_dir, fps, padding_sec=1.0,
-               records=None, enhance_annotated=False, audio_source=None):
+               records=None, enhance_annotated=False, enhance_review=False,
+               audio_source=None, name_suffix=''):
     """每个回合单独输出为一个视频文件"""
     os.makedirs(output_dir, exist_ok=True)
     ffmpeg = find_ffmpeg()
@@ -236,16 +379,17 @@ def clip_clips(video_path, rallies, output_dir, fps, padding_sec=1.0,
         start = max(0, r["start_sec"] - padding_sec)
         end = r["end_sec"] + padding_sec
         duration = end - start
-        out_path = os.path.join(output_dir, f"rally_{r['id']:03d}.mp4")
+        out_path = os.path.join(output_dir, f"rally_{r['id']:03d}{name_suffix}.mp4")
 
         run_ffmpeg([
             ffmpeg, "-y", "-i", video_path, "-ss", str(start),
             "-t", str(duration), *h264_encode_args(23), "-movflags", "+faststart", out_path,
         ], out_path)
-        if enhance_annotated:
+        if enhance_annotated or enhance_review:
             enhanced_path = os.path.join(output_dir, f"_enhanced_{r['id']:03d}.mp4")
-            enhance_annotated_clip(out_path, enhanced_path, records or {}, fps, int(round(start * fps)),
-                                   int(r['id']), int(r['start_frame']), int(r['end_frame']))
+            renderer = enhance_review_clip if enhance_review else enhance_annotated_clip
+            renderer(out_path, enhanced_path, records or {}, fps, int(round(start * fps)),
+                     int(r['id']), int(r['start_frame']), int(r['end_frame']))
             os.replace(enhanced_path, out_path)
             mux_original_audio(out_path, audio_source, start, duration, out_path)
 
@@ -257,7 +401,8 @@ def clip_clips(video_path, rallies, output_dir, fps, padding_sec=1.0,
 
 
 def clip_highlights(video_path, rallies, output_dir, fps, padding_sec=2.0,
-                    records=None, enhance_annotated=False, audio_source=None):
+                    records=None, enhance_annotated=False, enhance_review=False,
+                    audio_source=None, name_suffix=''):
     """将所有回合拼接为一个集锦视频"""
     os.makedirs(output_dir, exist_ok=True)
     ffmpeg = find_ffmpeg()
@@ -273,10 +418,11 @@ def clip_highlights(video_path, rallies, output_dir, fps, padding_sec=2.0,
                 ffmpeg, "-y", "-i", video_path, "-ss", str(start),
                 "-t", str(end - start), *h264_encode_args(23), clip_path,
             ], clip_path)
-            if enhance_annotated:
+            if enhance_annotated or enhance_review:
                 enhanced_path = os.path.join(tmp, f"enhanced_{i:04d}.mp4")
-                enhance_annotated_clip(clip_path, enhanced_path, records or {}, fps, int(round(start * fps)),
-                                       int(r['id']), int(r['start_frame']), int(r['end_frame']))
+                renderer = enhance_review_clip if enhance_review else enhance_annotated_clip
+                renderer(clip_path, enhanced_path, records or {}, fps, int(round(start * fps)),
+                         int(r['id']), int(r['start_frame']), int(r['end_frame']))
                 os.replace(enhanced_path, clip_path)
                 mux_original_audio(clip_path, audio_source, start, end - start, clip_path)
             if os.path.exists(clip_path):
@@ -292,7 +438,7 @@ def clip_highlights(video_path, rallies, output_dir, fps, padding_sec=2.0,
             for clip in clips:
                 f.write(f"file '{clip}'\n")
 
-        output_path = os.path.join(output_dir, "highlights.mp4")
+        output_path = os.path.join(output_dir, f"highlights{name_suffix}.mp4")
         run_ffmpeg([
             ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", concat_list,
             *h264_encode_args(23), "-movflags", "+faststart", output_path,
@@ -331,7 +477,9 @@ def main():
     p.add_argument("--padding", type=float, default=1.5, help="回合前后保留秒数")
     p.add_argument("--detections", help="逐帧 detections.jsonl，用于增强 AI 标注剪辑")
     p.add_argument("--enhance-annotated", action="store_true", help="添加优化战术面板、短轨迹和小球场")
+    p.add_argument("--enhance-review", action="store_true", help="生成 9:16 竖屏战术复盘")
     p.add_argument("--audio-source", help="按原时间轴恢复现场音频的原始视频")
+    p.add_argument("--name-suffix", default="", help="非覆盖模式的安全文件名后缀")
     args = p.parse_args()
 
     with open(args.rally_file, encoding="utf-8-sig") as f:
@@ -339,18 +487,21 @@ def main():
 
     rallies = data["rallies"]
     fps = data["fps"]
-    records = load_detection_records(args.detections) if args.enhance_annotated else {}
-    if args.enhance_annotated and not records:
+    if args.name_suffix and not __import__('re').fullmatch(r'_[0-9_]+', args.name_suffix):
+        raise RuntimeError("无效的输出文件名后缀")
+    enhanced = args.enhance_annotated or args.enhance_review
+    records = load_detection_records(args.detections) if enhanced else {}
+    if enhanced and not records:
         raise RuntimeError("AI 标注剪辑缺少有效的逐帧分析数据")
     print(f"视频: {args.video_path}")
     print(f"模式: {args.mode}, 回合数: {len(rallies)}, 帧率: {fps}")
 
     if args.mode == "clips":
         clip_clips(args.video_path, rallies, args.output_dir, fps, args.padding, records,
-                   args.enhance_annotated, args.audio_source)
+                   args.enhance_annotated, args.enhance_review, args.audio_source, args.name_suffix)
     elif args.mode == "highlights":
         clip_highlights(args.video_path, rallies, args.output_dir, fps, args.padding, records,
-                        args.enhance_annotated, args.audio_source)
+                        args.enhance_annotated, args.enhance_review, args.audio_source, args.name_suffix)
     elif args.mode == "timeline":
         clip_timeline(args.video_path, rallies, args.output_dir, fps)
 

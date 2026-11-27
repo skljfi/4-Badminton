@@ -171,7 +171,9 @@
       <select id="clip-source">
         <option value="original">原始高清画面（推荐）</option>
         <option value="annotated">AI 战术成片（骨架 / 轨迹 / 小球场）</option>
+        <option value="review">竖屏战术复盘（实例风格）</option>
       </select>
+      <label style="font-size:.78rem;color:var(--mu);display:inline-flex;align-items:center;gap:5px"><input id="clip-overwrite" type="checkbox">覆盖该风格旧文件</label>
       <button id="btn-clip" class="btn2" onclick="doClip()">✂️ 生成回合剪辑</button>
       <span id="clip-status" style="font-size:.8rem;color:var(--mu);margin-left:8px"></span>
     </div>
@@ -682,12 +684,14 @@ function doClip() {
   stat.textContent = '正在剪辑，请稍候...';
   var mode = document.getElementById('clip-mode').value;
   var source = document.getElementById('clip-source').value;
+  var overwrite = document.getElementById('clip-overwrite').checked;
   fetch('/api/clip', {method:'POST', headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({video:selVideo, mode:mode, source:source})})
+    body:JSON.stringify({video:selVideo, mode:mode, style:source, overwrite:overwrite})})
   .then(function(r){return r.json()}).then(function(d){
     btn.textContent = '✂️ 生成回合剪辑';
     if (d.ok && d.clips) {
-      stat.textContent = (d.source==='annotated'?'AI 标注':'原始高清')+'剪辑完成，共 '+d.clips.length+' 个文件';
+      var styleNames={original:'原始画面',annotated:'AI 标注',review:'竖屏战术复盘'};
+      stat.textContent = (styleNames[d.style]||d.style)+'完成，共 '+d.clips.length+' 个文件'+(d.overwrite?'（已覆盖）':'（新增版本）');
       var html = '<div style="display:flex;flex-wrap:wrap;gap:8px">';
       for (var i=0; i<d.clips.length; i++) {
         html += '<a href="'+d.clips[i].url+'" target="_blank" style="color:var(--ac);font-size:.8rem">📹 '+d.clips[i].name+' ('+d.clips[i].size_mb+'MB)</a>';

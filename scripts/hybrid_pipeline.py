@@ -37,13 +37,17 @@ def read_annotations(path):
     return values
 
 
-def write_annotations(path, corners, width, height):
+def write_annotations(path, corners, width, height, roi_corners=None):
     points = [(int(x), int(y)) for x, y in corners]
     xs, ys = [p[0] for p in points], [p[1] for p in points]
     pad_x = int((max(xs) - min(xs)) * 0.20)
     pad_y = int((max(ys) - min(ys)) * 0.20)
-    roi = [(max(0, min(xs) - pad_x), max(0, min(ys) - pad_y)),
-           (min(width - 1, max(xs) + pad_x), min(height - 1, max(ys) + pad_y))]
+    if roi_corners and len(roi_corners) == 2:
+        roi = [(max(0, int(roi_corners[0][0])), max(0, int(roi_corners[0][1]))),
+               (min(width - 1, int(roi_corners[1][0])), min(height - 1, int(roi_corners[1][1])))]
+    else:
+        roi = [(max(0, min(xs) - pad_x), max(0, min(ys) - pad_y)),
+               (min(width - 1, max(xs) + pad_x), min(height - 1, max(ys) + pad_y))]
     mid_height = int((sum(p[1] for p in points[:2]) / 2 + sum(p[1] for p in points[2:]) / 2) / 2)
     Path(path).write_text(f"corners={points}\nroi_corners={roi}\nmid_height={mid_height}\n", encoding="utf-8")
 
@@ -123,6 +127,58 @@ def scene_cut_rallies(video_path, fps, total_frames, ffmpeg):
             'end_frame': end_frame,
             'start_sec': start_frame / fps,
             'end_sec': end_frame / fps,
+        })
+    return rallies
+
+
+def audio_transient_rallies(video_path, fps, total_frames, ffmpeg):
+    """Estimate rallies from repeated sharp impacts in fixed-camera footage."""
+    command = [ffmpeg, '-loglevel', 'error', '-i', str(video_path), '-vn',
+               '-ac', '1', '-ar', '16000', '-f', 's16le', '-']
+    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if result.returncode != 0 or len(result.stdout) < 32000:
+        return []
+    audio = np.frombuffer(result.stdout, dtype=np.int16).astype(np.float32) / 32768.0
+    sample_rate, hop = 16000, 320  # 20ms
+    count = len(audio) // hop
+    if count < 100:
+        return []
+    windows = audio[:count * hop].reshape(count, hop)
+    rms = np.sqrt(np.mean(windows * windows, axis=1))
+    peak = np.max(np.abs(windows), axis=1)
+    crest = peak / (rms + 1e-6)
+    score = peak * np.clip(crest / 4.0, 0.5, 3.0)
+    threshold = float(np.percentile(score, 95))
+    peaks, last = [], -999
+    for index in range(1, len(score) - 1):
+        if (score[index] >= threshold and score[index] >= score[index - 1]
+                and score[index] >= score[index + 1] and index - last >= 8):
+            peaks.append(index * hop / sample_rate)
+            last = index
+    if len(peaks) < 6:
+        return []
+
+    groups, current = [], [peaks[0]]
+    for value in peaks[1:]:
+        if value - current[-1] <= 2.5:
+            current.append(value)
+        else:
+            if len(current) >= 3 and current[-1] - current[0] >= 2.0:
+                groups.append(current)
+            current = [value]
+    if len(current) >= 3 and current[-1] - current[0] >= 2.0:
+        groups.append(current)
+
+    duration = total_frames / fps
+    rallies = []
+    for group in groups:
+        start, end = max(0.0, group[0] - .7), min(duration, group[-1] + .8)
+        rallies.append({
+            'id': len(rallies) + 1,
+            'start_frame': max(1, int(round(start * fps)) + 1),
+            'end_frame': min(total_frames, int(round(end * fps))),
+            'start_sec': start,
+            'end_sec': end,
         })
     return rallies
 
@@ -223,7 +279,9 @@ def main():
     if view_template_image is None or not write_image(proxy_template, view_template_image):
         raise RuntimeError(f"Unable to prepare hybrid court template: {view_template}")
     scaled_corners = [(x * sx, y * sy) for x, y in annotations["corners"]]
-    write_annotations(players_dir / "court_annotations.txt", scaled_corners, proxy_width, args.proxy_height)
+    scaled_roi = [(x * sx, y * sy) for x, y in annotations.get("roi_corners", [])]
+    write_annotations(players_dir / "court_annotations.txt", scaled_corners, proxy_width,
+                      args.proxy_height, scaled_roi)
     shutil.copy2(output / "court_annotations.txt", shuttle_dir / "court_annotations.txt")
 
     python = sys.executable
@@ -254,7 +312,7 @@ def main():
     merge_records(players_dir / "players.jsonl", shuttle_dir / "shuttle.jsonl", merged)
     player_rally_data = json.loads((players_dir / "rally_segments.json").read_text(encoding="utf-8"))
     rallies = player_rally_data.get('rallies', [])
-    if template_mode == 'adaptive':
+    if template_mode == 'adaptive' or len(rallies) <= 1:
         cap = cv2.VideoCapture(str(video))
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
         source_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
@@ -264,6 +322,12 @@ def main():
             player_rally_data['fps'] = source_fps
             player_rally_data['rallies'] = scene_rallies
             player_rally_data['segmentation'] = 'scene-cuts-fixed-camera'
+        longest_scene = max((item['end_sec'] - item['start_sec'] for item in scene_rallies), default=0)
+        if len(scene_rallies) <= 2 and longest_scene >= total_frames / source_fps * .80:
+            audio_rallies = audio_transient_rallies(video, source_fps, total_frames, ffmpeg)
+            if len(audio_rallies) >= 3:
+                player_rally_data['rallies'] = audio_rallies
+                player_rally_data['segmentation'] = 'audio-transients-fixed-camera'
     (output / "rally_segments.json").write_text(
         json.dumps(player_rally_data, ensure_ascii=False, indent=2), encoding="utf-8")
     metadata = json.loads((players_dir / "metadata.json").read_text(encoding="utf-8"))

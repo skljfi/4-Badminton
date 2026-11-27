@@ -13,7 +13,7 @@ def load_runtime_dependencies():
     global cv2, np, YOLO, CourtMapper, annotate_court, compute_expanded_roi, PlayerTracker
     global CourtTrajectoryVisualizer, ShuttlecockTracker
     global PlayerPoseVisualizer, StatsVisualizer, RTMPoseProcessor, YOLOPoseProcessor, vap
-    global JsonlDetectionWriter, write_json, SCHEMA_VERSION
+    global JsonlDetectionWriter, write_json, SCHEMA_VERSION, read_image
 
     project_root = Path(__file__).resolve().parents[1]
     yolo_config_dir = os.environ.get(
@@ -39,6 +39,7 @@ def load_runtime_dependencies():
         from .data.writer import JsonlDetectionWriter as _JsonlDetectionWriter
         from .data.writer import write_json as _write_json
         from .data.writer import SCHEMA_VERSION as _SCHEMA_VERSION
+        from .image_io import read_image as _read_image
     except ModuleNotFoundError as exc:
         raise RuntimeError(
             f"Missing Python dependency: {exc.name}. "
@@ -62,6 +63,7 @@ def load_runtime_dependencies():
     JsonlDetectionWriter = _JsonlDetectionWriter
     write_json = _write_json
     SCHEMA_VERSION = _SCHEMA_VERSION
+    read_image = _read_image
 
 class BadmintonAnalysisSystem:
     def __init__(self, video_path, show_display=True, 
@@ -72,8 +74,8 @@ class BadmintonAnalysisSystem:
                  ball_model_path='weights/yolo11s-ball.pt', template_path=None,
                  pose_mode='balanced', pose_family='rtmpose',
                  yolo_pose_model='yolo11n-pose.pt', show_pose_roi=True,
-                 analysis_mode='full', detections_filename='detections.jsonl',
-                 write_video=True):
+                  analysis_mode='full', detections_filename='detections.jsonl',
+                  write_video=True, court_match_threshold=0.75):
         self.video_path = video_path
         self.show_display = show_display
         self.language = language
@@ -86,6 +88,7 @@ class BadmintonAnalysisSystem:
         self.analysis_mode = analysis_mode
         self.write_video = write_video
         self.detections_filename = detections_filename
+        self.court_match_threshold = max(-1.0, min(1.0, float(court_match_threshold)))
 
 
         self.show_skeletons = show_skeletons
@@ -284,6 +287,7 @@ class BadmintonAnalysisSystem:
                 "shuttlecock": self.ball_model_path,
             },
             "analysis_mode": self.analysis_mode,
+            "court_match_threshold": self.court_match_threshold,
             "court": {
                 "template_path": template_path,
                 "corners": corners,
@@ -478,8 +482,8 @@ class BadmintonAnalysisSystem:
 
     def _load_template(self, template_path, cap):
         """Load and resize the court template image."""
-        template_gray = cv2.imread(template_path, 0)
-        template_color = cv2.imread(template_path)
+        template_gray = read_image(template_path, cv2.IMREAD_GRAYSCALE)
+        template_color = read_image(template_path, cv2.IMREAD_COLOR)
         if template_gray is None or template_color is None:
             raise RuntimeError(f"Unable to read court template image: {template_path}")
         
@@ -511,9 +515,12 @@ class BadmintonAnalysisSystem:
         if os.path.exists(os.path.join(self.save_dir, 'court_annotations.txt')):
             with open(os.path.join(self.save_dir, 'court_annotations.txt'), 'r') as f:
                 corners = ast.literal_eval(f.readline().split('=', 1)[1])
-                f.readline()
+                roi_corners = ast.literal_eval(f.readline().split('=', 1)[1])
                 mid_height = ast.literal_eval(f.readline().split('=', 1)[1])
-                roi_corners = compute_expanded_roi(corners, template_color.shape)
+                if (not roi_corners or len(roi_corners) != 2
+                        or roi_corners[0][0] >= roi_corners[1][0]
+                        or roi_corners[0][1] >= roi_corners[1][1]):
+                    roi_corners = compute_expanded_roi(corners, template_color.shape)
         else:
             auto_preview_path = os.path.join(self.save_dir, 'auto_court_preview.png')
             corners, roi_corners, mid_height = annotate_court(template_color, auto_preview_path=auto_preview_path)
@@ -564,11 +571,11 @@ class BadmintonAnalysisSystem:
             "Hit-point analysis is disabled until it is migrated to detections.jsonl."
         )
 
-    def is_court_view(self, frame, template_gray, threshold=0.75):
+    def is_court_view(self, frame, template_gray, threshold=None):
         """Return whether the frame matches the court template."""
         result = cv2.matchTemplate(frame, template_gray, cv2.TM_CCOEFF_NORMED)
-        # print("match score: ", result)
-        return np.max(result) >= threshold
+        active_threshold = self.court_match_threshold if threshold is None else threshold
+        return np.max(result) >= active_threshold
 
     def draw_court_roi(self, frame, corners, roi_corners):
         self.court_mapper = CourtMapper(corners)

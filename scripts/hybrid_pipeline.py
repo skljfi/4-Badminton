@@ -4,6 +4,7 @@ import argparse
 import ast
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from collections import deque
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -18,6 +20,7 @@ if str(ROOT) not in sys.path:
 
 from merge_analysis import merge_records
 from badminton_analysis.runtime import ai_compute_device, h264_encode_args, preferred_h264_encoder
+from badminton_analysis.image_io import read_image, write_image
 
 
 def write_status(output_dir, stage, progress, message):
@@ -43,6 +46,85 @@ def write_annotations(path, corners, width, height):
            (min(width - 1, max(xs) + pad_x), min(height - 1, max(ys) + pad_y))]
     mid_height = int((sum(p[1] for p in points[:2]) / 2 + sum(p[1] for p in points[2:]) / 2) / 2)
     Path(path).write_text(f"corners={points}\nroi_corners={roi}\nmid_height={mid_height}\n", encoding="utf-8")
+
+
+def build_view_template(video_path, user_template, output_path, sample_count=31):
+    """Build a stable court-view template for handheld/oblique recordings."""
+    cap = cv2.VideoCapture(str(video_path))
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    template = cv2.resize(user_template, (width, height))
+    frames = []
+    for position in np.linspace(0, max(0, total - 1), sample_count, dtype=int):
+        cap.set(cv2.CAP_PROP_POS_FRAMES, int(position))
+        ok, frame = cap.read()
+        if ok:
+            frames.append(frame)
+    cap.release()
+    if len(frames) < 8:
+        write_image(output_path, template)
+        return 0.75, 'standard'
+
+    template_gray = cv2.cvtColor(template, cv2.COLOR_BGR2GRAY)
+    direct_scores = [float(cv2.matchTemplate(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY),
+                                             template_gray, cv2.TM_CCOEFF_NORMED)[0, 0])
+                     for frame in frames]
+    # Broadcast footage normally has enough exact main-camera samples to keep
+    # the strict threshold. Handheld side/rear footage benefits from a median
+    # background that removes players and spectators' motion.
+    if float(np.percentile(direct_scores, 90)) >= 0.75:
+        write_image(output_path, template)
+        return 0.75, 'standard'
+
+    median = np.median(np.stack(frames), axis=0).astype(np.uint8)
+    median_gray = cv2.cvtColor(median, cv2.COLOR_BGR2GRAY)
+    median_scores = [float(cv2.matchTemplate(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY),
+                                             median_gray, cv2.TM_CCOEFF_NORMED)[0, 0])
+                     for frame in frames]
+    if float(np.median(median_scores)) < 0.45:
+        write_image(output_path, template)
+        return 0.75, 'standard'
+    # Leave enough headroom for fast player motion, exposure changes and small
+    # handheld pans between the sparse calibration samples.
+    threshold = max(0.15, min(0.60, min(median_scores) - 0.10))
+    write_image(output_path, median)
+    return round(float(threshold), 3), 'adaptive'
+
+
+def scene_cut_rallies(video_path, fps, total_frames, ffmpeg):
+    """Use hard cuts as rally boundaries for edited fixed-camera footage."""
+    command = [ffmpeg, '-hide_banner', '-i', str(video_path), '-filter:v',
+               "select='gt(scene,0.15)',showinfo", '-f', 'null', '-']
+    result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                            text=True, encoding='utf-8', errors='replace')
+    cuts = sorted({float(value) for value in re.findall(r'pts_time:([0-9.]+)', result.stderr or '')})
+    duration = total_frames / fps
+    cuts = [value for value in cuts if 1.0 < value < duration - 1.0]
+    # Very close cuts are normally a transition effect. Keep the latter cut so
+    # the transition remains with the preceding clip instead of becoming a
+    # standalone sub-second rally.
+    cleaned = []
+    for value in cuts:
+        if cleaned and value - cleaned[-1] < 1.5:
+            cleaned[-1] = value
+        else:
+            cleaned.append(value)
+    boundaries = [0.0, *cleaned, duration]
+    rallies = []
+    for start, end in zip(boundaries, boundaries[1:]):
+        if end - start < 2.0:
+            continue
+        start_frame = max(1, int(round(start * fps)) + 1)
+        end_frame = min(total_frames, int(round(end * fps)))
+        rallies.append({
+            'id': len(rallies) + 1,
+            'start_frame': start_frame,
+            'end_frame': end_frame,
+            'start_sec': start_frame / fps,
+            'end_sec': end_frame / fps,
+        })
+    return rallies
 
 
 def run_stage(command, log_path):
@@ -122,6 +204,7 @@ def main():
 
     proxy = output / "_hybrid_proxy.mp4"
     proxy_template = output / "_hybrid_template.png"
+    view_template = output / "_hybrid_view_template.png"
     players_dir, shuttle_dir = output / "_players", output / "_shuttle"
     players_dir.mkdir(exist_ok=True)
     shuttle_dir.mkdir(exist_ok=True)
@@ -132,8 +215,13 @@ def main():
                     *h264_encode_args(23), "-an",
                     "-movflags", "+faststart", str(proxy)], check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    template_image = cv2.imread(str(template))
-    cv2.imwrite(str(proxy_template), cv2.resize(template_image, (proxy_width, args.proxy_height)))
+    template_image = read_image(template)
+    if template_image is None:
+        raise RuntimeError(f"Unable to read court template: {template}")
+    court_threshold, template_mode = build_view_template(proxy, template_image, view_template)
+    view_template_image = read_image(view_template)
+    if view_template_image is None or not write_image(proxy_template, view_template_image):
+        raise RuntimeError(f"Unable to prepare hybrid court template: {view_template}")
     scaled_corners = [(x * sx, y * sy) for x, y in annotations["corners"]]
     write_annotations(players_dir / "court_annotations.txt", scaled_corners, proxy_width, args.proxy_height)
     shutil.copy2(output / "court_annotations.txt", shuttle_dir / "court_annotations.txt")
@@ -146,11 +234,13 @@ def main():
                       "--write-video", "true", "--pose-family", "yolo-pose",
                       "--yolo-pose-model", args.pose_model, "--language", args.language,
                       "--player-stats", "false", "--court-trajectory", "false",
-                      "--player-trajectories", "false", "--pose-roi", "false"] + common
+                      "--player-trajectories", "false", "--pose-roi", "false",
+                      "--court-match-threshold", str(court_threshold)] + common
     shuttle_command = [python, str(ROOT / "main.py"), "--video-path", str(video),
-                       "--template-path", str(template), "--output-dir", str(shuttle_dir),
+                       "--template-path", str(view_template), "--output-dir", str(shuttle_dir),
                        "--analysis-mode", "shuttle", "--detections-name", "shuttle.jsonl",
-                       "--write-video", "false", "--ball-model", args.ball_model] + common
+                       "--write-video", "false", "--ball-model", args.ball_model,
+                       "--court-match-threshold", str(court_threshold)] + common
 
     write_status(output, "analysis", 8, "AI 正在分析比赛，请耐心等待...")
     player_proc = run_stage(player_command, output / "hybrid_players.log")
@@ -162,12 +252,26 @@ def main():
     write_status(output, "merge", 88, "正在整理分析结果...")
     merged = output / "detections.jsonl"
     merge_records(players_dir / "players.jsonl", shuttle_dir / "shuttle.jsonl", merged)
-    shutil.copy2(players_dir / "rally_segments.json", output / "rally_segments.json")
+    player_rally_data = json.loads((players_dir / "rally_segments.json").read_text(encoding="utf-8"))
+    rallies = player_rally_data.get('rallies', [])
+    if template_mode == 'adaptive':
+        cap = cv2.VideoCapture(str(video))
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        source_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+        cap.release()
+        scene_rallies = scene_cut_rallies(video, source_fps, total_frames, ffmpeg)
+        if len(scene_rallies) >= 2:
+            player_rally_data['fps'] = source_fps
+            player_rally_data['rallies'] = scene_rallies
+            player_rally_data['segmentation'] = 'scene-cuts-fixed-camera'
+    (output / "rally_segments.json").write_text(
+        json.dumps(player_rally_data, ensure_ascii=False, indent=2), encoding="utf-8")
     metadata = json.loads((players_dir / "metadata.json").read_text(encoding="utf-8"))
     metadata["video"]["path"] = str(video)
     metadata["video"]["name"] = video.stem
     metadata["analysis_mode"] = "hybrid"
     metadata["hybrid"] = {"proxy_height": args.proxy_height, "players": "proxy", "shuttlecock": "original"}
+    metadata["court_view"] = {"template_mode": template_mode, "match_threshold": court_threshold}
     metadata["compute"] = {"ai": ai_compute_device(),
                            "video_encoder": preferred_h264_encoder(), "fallback": "cpu"}
     (output / "metadata.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")

@@ -10,11 +10,12 @@ import json
 
 from badminton_analysis.court.mapper import compute_expanded_roi, CourtMapper
 from badminton_analysis.court.detector import auto_detect_court_corners, render_auto_court_preview
+from badminton_analysis.image_io import read_image, write_image
 
 
 def detect_court(template_path, save_dir):
     """自动检测球场边界，保存预览图和标注文件"""
-    image = cv2.imread(template_path)
+    image = read_image(template_path)
     if image is None:
         return {'success': False, 'error': '无法读取模板图'}
 
@@ -30,7 +31,7 @@ def detect_court(template_path, save_dir):
     if auto_corners:
         auto_roi_corners = compute_expanded_roi(auto_corners, base_image.shape)
         preview = render_auto_court_preview(base_image, auto_corners, auto_roi_corners, auto_debug)
-        cv2.imwrite(preview_path, preview)
+        write_image(preview_path, preview)
 
         scale_x = w / fixed_size[0]
         scale_y = h / fixed_size[1]
@@ -57,7 +58,7 @@ def detect_court(template_path, save_dir):
     else:
         # 自动检测失败，保存 debug 图
         preview = render_auto_court_preview(base_image, None, None, auto_debug)
-        cv2.imwrite(preview_path, preview)
+        write_image(preview_path, preview)
         # Broadcast-view fallback: provide an editable trapezoid instead of
         # forcing the user to place four points from scratch.
         suggested_corners = [
@@ -110,7 +111,7 @@ def auto_extract_template(video_path):
         save_path = os.path.join(project_root, 'templates',
                                  f'_auto_{os.path.basename(video_path).rsplit(".", 1)[0]}.png')
         os.makedirs(os.path.dirname(save_path), exist_ok=True)
-        cv2.imwrite(save_path, best_frame)
+        write_image(save_path, best_frame)
         return save_path
 
     return None

@@ -30,6 +30,8 @@ def main():
                         help='分析模式：完整、仅人物或仅羽毛球')
     parser.add_argument('--detections-name', default='detections.jsonl', help='逐帧 JSONL 输出文件名')
     parser.add_argument('--write-video', choices=['true', 'false'], default='true', help='是否生成标注视频')
+    parser.add_argument('--court-match-threshold', type=float, default=0.75,
+                        help='球场画面模板匹配阈值，智能分析会自动调整')
     args = parser.parse_args()
 
     load_runtime_dependencies()
@@ -60,6 +62,7 @@ def main():
         analysis_mode=args.analysis_mode,
         detections_filename=args.detections_name,
         write_video=args.write_video == 'true',
+        court_match_threshold=args.court_match_threshold,
     )
 
     system.keep_audio = args.audio == 'true'

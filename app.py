@@ -250,7 +250,8 @@ def api_detect():
 
     cmd = [_venv_python, str(PROJECT_ROOT / 'court_detect.py'), str(video_path), str(save_dir)]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, cwd=str(PROJECT_ROOT))
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                           timeout=60, cwd=str(PROJECT_ROOT))
 
         # 找到 JSON 块的起止位置
         stdout = r.stdout
@@ -291,6 +292,7 @@ def api_manual_annotate():
 
     import cv2
     import numpy as np
+    from badminton_analysis.image_io import read_image, write_image
 
     save_dir = OUTPUTS / video_path.stem
     save_dir.mkdir(exist_ok=True)
@@ -305,7 +307,7 @@ def api_manual_annotate():
         else:
             return jsonify({'error': '找不到模板图'}), 400
 
-    img = cv2.imread(str(template))
+    img = read_image(template)
     if img is None:
         return jsonify({'error': '无法读取模板图'}), 400
 
@@ -371,7 +373,8 @@ def api_manual_annotate():
     cv2.putText(small, "Manual annotation - corners saved", (12, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255,255,255), 2)
 
     preview_path = str(save_dir / 'manual_court_preview.png')
-    cv2.imwrite(preview_path, small)
+    if not write_image(preview_path, small):
+        return jsonify({'error': '无法写入球场预览图'}), 500
 
     return jsonify({
         'ok': True,
@@ -594,6 +597,12 @@ def api_clip():
 
     if not rally_file.exists():
         return jsonify({'error': '还没有回合检测数据，请先运行分析'}), 400
+    with open(rally_file, encoding='utf-8-sig') as handle:
+        rally_data = json.load(handle)
+    if rally_data.get('segmentation') == 'scene-cuts-fixed-camera':
+        # Edited fixed-camera clips already contain complete rally boundaries;
+        # padding would duplicate several seconds around every hard cut.
+        padding = 0.0
 
     # Keep original and annotated clips separate. Reusing the same file names
     # made browsers serve a cached original clip after an annotated request.
@@ -606,6 +615,9 @@ def api_clip():
     if clip_source == 'annotated':
         if not analyzed_video.exists() or analyzed_video.stat().st_size == 0:
             return jsonify({'error': 'AI 标注视频不存在，请先完成分析'}), 400
+        detections_file = save_dir / 'detections.jsonl'
+        if not detections_file.exists() or detections_file.stat().st_size == 0:
+            return jsonify({'error': '逐帧分析数据不存在，无法生成战术标注剪辑'}), 400
         source_video = analyzed_video
     else:
         source_video = video_path
@@ -618,20 +630,25 @@ def api_clip():
         '--mode', mode,
         '--padding', str(padding),
     ]
+    if clip_source == 'annotated':
+        cmd.extend(['--detections', str(detections_file), '--enhance-annotated',
+                    '--audio-source', str(video_path)])
 
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300, cwd=str(PROJECT_ROOT))
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                           timeout=300, cwd=str(PROJECT_ROOT))
         if r.returncode != 0:
             return jsonify({'error': (r.stderr or r.stdout or '剪辑失败')[-2000:]}), 500
-        print(r.stdout)
+        # Do not echo child output through the Windows console: mixed UTF-8 /
+        # GBK terminals can fail while encoding replacement characters even
+        # though the clip itself completed successfully.
 
         # Only return files produced by the requested mode. Do not mix stale
         # highlights and per-rally clips from previous requests.
         if mode == 'highlights':
             clips = [clip_output_dir / 'highlights.mp4']
         else:
-            with open(rally_file, encoding='utf-8') as handle:
-                rally_ids = [int(item['id']) for item in json.load(handle).get('rallies', [])]
+            rally_ids = [int(item['id']) for item in rally_data.get('rallies', [])]
             clips = [clip_output_dir / f'rally_{rally_id:03d}.mp4' for rally_id in rally_ids]
         clips = [clip for clip in clips if clip.exists() and clip.stat().st_size > 0]
         if not clips:
@@ -640,6 +657,7 @@ def api_clip():
             'ok': True,
             'mode': mode,
             'source': clip_source,
+            'padding': padding,
             'clips': [{
                 'name': c.name,
                 'url': f'/api/output/{video_path.stem}/clips/{clip_source}/{c.name}?v={c.stat().st_mtime_ns}',
@@ -671,7 +689,8 @@ def api_heatmap_compose():
     output = save_dir / 'position_visualizations' / 'heatmaps' / filename
     cmd = [_venv_python, str(PROJECT_ROOT / 'scripts' / 'compose_heatmap.py'),
            '--detections', str(detections), '--output', str(output), '--focuses', *focuses]
-    result = subprocess.run(cmd, capture_output=True, text=True, cwd=str(PROJECT_ROOT), timeout=120)
+    result = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                            cwd=str(PROJECT_ROOT), timeout=120)
     if result.returncode != 0:
         return jsonify({'error': (result.stderr or result.stdout or '热力图生成失败')[-1500:]}), 500
     return jsonify({'ok': True, 'url': f'/api/output/{video_path.stem}/position_visualizations/heatmaps/{filename}'})

@@ -79,6 +79,37 @@ def load_detection_records(path):
     return records
 
 
+def moving_ball_windows(records, start_frame, end_frame, fps):
+    active_frames = []
+    previous = None
+    for frame in range(start_frame, end_frame + 1):
+        record = records.get(frame)
+        ball = (record.get('shuttlecock') or {}).get('image') if record else None
+        if not ball:
+            continue
+        current = (float(ball[0]), float(ball[1]), frame)
+        if previous is not None:
+            gap = frame - previous[2]
+            movement = float(np.hypot(current[0] - previous[0], current[1] - previous[1]))
+            if 1 <= gap <= 5 and 2 <= movement <= 180:
+                active_frames.append(frame)
+        previous = current
+    if not active_frames:
+        return []
+    groups, current_group = [], [active_frames[0]]
+    for frame in active_frames[1:]:
+        if frame - current_group[-1] <= int(fps * 1.2):
+            current_group.append(frame)
+        else:
+            if len(current_group) >= 2:
+                groups.append(current_group)
+            current_group = [frame]
+    if len(current_group) >= 2:
+        groups.append(current_group)
+    pad = int(fps * .6)
+    return [(max(start_frame, group[0] - pad), min(end_frame, group[-1] + pad)) for group in groups]
+
+
 def translucent_panel(frame, top_left, bottom_right, alpha=0.72):
     overlay = frame.copy()
     cv2.rectangle(overlay, top_left, bottom_right, (7, 14, 27), -1, cv2.LINE_AA)
@@ -335,6 +366,8 @@ def enhance_review_clip(input_path, output_path, records, fps, absolute_start_fr
         last_record = None
         last_record_frame = -999
         local_frame = 0
+        active_windows = moving_ball_windows(records, rally_start_frame, rally_end_frame, actual_fps)
+        active_index = 0
         focus_pair = tuple(focus_pair or ('N0', 'N1'))
         while True:
             ok, frame = cap.read()
@@ -345,7 +378,11 @@ def enhance_review_clip(input_path, output_path, records, fps, absolute_start_fr
             if rally_start_frame <= absolute_frame <= rally_end_frame and record is not None:
                 update_rally_metrics(record, previous, distances, grids)
                 last_record, last_record_frame = record, absolute_frame
-            show = (last_record is not None and rally_start_frame <= absolute_frame <= rally_end_frame
+            while active_index < len(active_windows) and absolute_frame > active_windows[active_index][1]:
+                active_index += 1
+            play_active = (active_index < len(active_windows)
+                           and active_windows[active_index][0] <= absolute_frame <= active_windows[active_index][1])
+            show = (play_active and last_record is not None
                     and absolute_frame - last_record_frame <= 5)
             if show:
                 stance = team_stance(last_record, focus_pair[0], focus_pair[1])
@@ -371,7 +408,10 @@ def enhance_review_clip(input_path, output_path, records, fps, absolute_start_fr
                 canvas = np.zeros((1280, 720, 3), dtype=np.uint8)
                 video = cv2.resize(frame, (720, 405), interpolation=cv2.INTER_AREA)
                 canvas[125:530, :] = video
-                draw_unicode_batch(canvas, [('羽毛球 AI 赛后复盘', (28, 18), 34, (65, 245, 205))])
+                draw_unicode_batch(canvas, [
+                    ('羽毛球 AI 赛后复盘', (28, 18), 34, (65, 245, 205)),
+                    ('非比赛画面', (548, 74), 18, (120, 142, 168)),
+                ])
             writer.write(canvas)
             local_frame += 1
         cap.release()

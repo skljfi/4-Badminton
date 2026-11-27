@@ -9,6 +9,7 @@ SLOTS = ("N0", "N1", "F0", "F1")
 
 def load_slot_points(path, frame_min=None, frame_max=None, court_width=6.1, court_length=13.4):
     points = {slot: [] for slot in SLOTS}
+    previous = {slot: None for slot in SLOTS}
     with open(path, "r", encoding="utf-8") as handle:
         for line in handle:
             if not line.strip():
@@ -24,7 +25,20 @@ def load_slot_points(path, frame_min=None, frame_max=None, court_width=6.1, cour
                     continue
                 x, y = float(court[0]), float(court[1])
                 if 0 <= x <= court_width and 0 <= y <= court_length:
-                    points[slot].append((int(frame), x, y))
+                    prior = previous[slot]
+                    if prior is not None:
+                        gap = int(frame) - prior[0]
+                        moved = math.hypot(x - prior[1], y - prior[2])
+                        # Reject short-lived identity switches and pose jumps.
+                        # A long detection gap starts a new track segment.
+                        if 0 < gap <= 30 and moved / gap > .20:
+                            continue
+                        if 0 < gap <= 3:
+                            x = prior[1] * .65 + x * .35
+                            y = prior[2] * .65 + y * .35
+                    item = (int(frame), x, y)
+                    points[slot].append(item)
+                    previous[slot] = item
     return points
 
 

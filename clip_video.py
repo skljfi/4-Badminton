@@ -21,6 +21,17 @@ def find_ffmpeg():
     return require_executable('ffmpeg')
 
 
+def run_ffmpeg(command, output_path):
+    """Run ffmpeg and fail loudly instead of accepting a partial/stale file."""
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode != 0:
+        Path(output_path).unlink(missing_ok=True)
+        message = (result.stderr or result.stdout or 'ffmpeg failed')[-3000:]
+        raise RuntimeError(message)
+    if not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
+        raise RuntimeError(f"ffmpeg did not create {output_path}")
+
+
 def clip_clips(video_path, rallies, output_dir, fps, padding_sec=1.0):
     """每个回合单独输出为一个视频文件"""
     os.makedirs(output_dir, exist_ok=True)
@@ -33,10 +44,10 @@ def clip_clips(video_path, rallies, output_dir, fps, padding_sec=1.0):
         duration = end - start
         out_path = os.path.join(output_dir, f"rally_{r['id']:03d}.mp4")
 
-        subprocess.run([
-            ffmpeg, "-y", "-ss", str(start), "-i", video_path,
+        run_ffmpeg([
+            ffmpeg, "-y", "-i", video_path, "-ss", str(start),
             "-t", str(duration), *h264_encode_args(23), "-movflags", "+faststart", out_path,
-        ], capture_output=True)
+        ], out_path)
 
         if os.path.exists(out_path) and os.path.getsize(out_path) > 0:
             output_files.append(out_path)
@@ -57,10 +68,10 @@ def clip_highlights(video_path, rallies, output_dir, fps, padding_sec=2.0):
             start = max(0, r["start_sec"] - padding_sec)
             end = r["end_sec"] + padding_sec
             clip_path = os.path.join(tmp, f"clip_{i:04d}.mp4")
-            subprocess.run([
-                ffmpeg, "-y", "-ss", str(start), "-i", video_path,
+            run_ffmpeg([
+                ffmpeg, "-y", "-i", video_path, "-ss", str(start),
                 "-t", str(end - start), *h264_encode_args(23), clip_path,
-            ], capture_output=True)
+            ], clip_path)
             if os.path.exists(clip_path):
                 clips.append(clip_path)
 
@@ -75,10 +86,10 @@ def clip_highlights(video_path, rallies, output_dir, fps, padding_sec=2.0):
                 f.write(f"file '{clip}'\n")
 
         output_path = os.path.join(output_dir, "highlights.mp4")
-        subprocess.run([
+        run_ffmpeg([
             ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", concat_list,
             *h264_encode_args(23), "-movflags", "+faststart", output_path,
-        ], capture_output=True)
+        ], output_path)
 
         if os.path.exists(output_path):
             print(f"集锦视频: {output_path} ({len(clips)} 个回合, {sum(r['end_sec']-r['start_sec']+padding_sec*2 for r in rallies):.0f}秒)")
@@ -113,7 +124,7 @@ def main():
     p.add_argument("--padding", type=float, default=1.5, help="回合前后保留秒数")
     args = p.parse_args()
 
-    with open(args.rally_file) as f:
+    with open(args.rally_file, encoding="utf-8-sig") as f:
         data = json.load(f)
 
     rallies = data["rallies"]

@@ -687,7 +687,7 @@ function doClip() {
   .then(function(r){return r.json()}).then(function(d){
     btn.textContent = '✂️ 生成回合剪辑';
     if (d.ok && d.clips) {
-      stat.textContent = '完成! ' + d.clips.length + ' 个文件';
+      stat.textContent = (d.source==='annotated'?'AI 标注':'原始高清')+'剪辑完成，共 '+d.clips.length+' 个文件';
       var html = '<div style="display:flex;flex-wrap:wrap;gap:8px">';
       for (var i=0; i<d.clips.length; i++) {
         html += '<a href="'+d.clips[i].url+'" target="_blank" style="color:var(--ac);font-size:.8rem">📹 '+d.clips[i].name+' ('+d.clips[i].size_mb+'MB)</a>';

@@ -576,8 +576,15 @@ def api_clip():
     data = request.get_json(silent=True) or {}
     video_name = data.get('video')
     mode = data.get('mode', 'highlights')
-    padding = data.get('padding', 1.5)
     clip_source = data.get('source', 'original')
+    if mode not in {'highlights', 'clips'}:
+        return jsonify({'error': '不支持的剪辑模式'}), 400
+    if clip_source not in {'original', 'annotated'}:
+        return jsonify({'error': '不支持的视频来源'}), 400
+    try:
+        padding = max(0.0, min(10.0, float(data.get('padding', 1.5))))
+    except (TypeError, ValueError):
+        return jsonify({'error': '剪辑留白时间无效'}), 400
 
     video_path = _video_path(video_name)
     if not video_path:
@@ -588,13 +595,20 @@ def api_clip():
     if not rally_file.exists():
         return jsonify({'error': '还没有回合检测数据，请先运行分析'}), 400
 
-    clip_output_dir = save_dir / 'clips'
-    clip_output_dir.mkdir(exist_ok=True)
+    # Keep original and annotated clips separate. Reusing the same file names
+    # made browsers serve a cached original clip after an annotated request.
+    clip_output_dir = save_dir / 'clips' / clip_source
+    clip_output_dir.mkdir(parents=True, exist_ok=True)
 
     # Hybrid analysis keeps timestamps aligned, so final highlights should use
     # the original high-quality source unless the user requests overlays.
     analyzed_video = save_dir / f'detect_{video_path.stem}.mp4'
-    source_video = analyzed_video if clip_source == 'annotated' and analyzed_video.exists() else video_path
+    if clip_source == 'annotated':
+        if not analyzed_video.exists() or analyzed_video.stat().st_size == 0:
+            return jsonify({'error': 'AI 标注视频不存在，请先完成分析'}), 400
+        source_video = analyzed_video
+    else:
+        source_video = video_path
 
     cmd = [
         _venv_python, str(PROJECT_ROOT / 'clip_video.py'),
@@ -611,14 +625,24 @@ def api_clip():
             return jsonify({'error': (r.stderr or r.stdout or '剪辑失败')[-2000:]}), 500
         print(r.stdout)
 
-        # 查找生成的剪辑文件
-        clips = sorted(clip_output_dir.glob('*.mp4'))
+        # Only return files produced by the requested mode. Do not mix stale
+        # highlights and per-rally clips from previous requests.
+        if mode == 'highlights':
+            clips = [clip_output_dir / 'highlights.mp4']
+        else:
+            with open(rally_file, encoding='utf-8') as handle:
+                rally_ids = [int(item['id']) for item in json.load(handle).get('rallies', [])]
+            clips = [clip_output_dir / f'rally_{rally_id:03d}.mp4' for rally_id in rally_ids]
+        clips = [clip for clip in clips if clip.exists() and clip.stat().st_size > 0]
+        if not clips:
+            return jsonify({'error': '剪辑未生成，请检查回合数据和视频文件'}), 500
         result = {
             'ok': True,
             'mode': mode,
+            'source': clip_source,
             'clips': [{
                 'name': c.name,
-                'url': f'/api/output/{video_path.stem}/clips/{c.name}',
+                'url': f'/api/output/{video_path.stem}/clips/{clip_source}/{c.name}?v={c.stat().st_mtime_ns}',
                 'size_mb': round(c.stat().st_size / 1024 / 1024, 1),
             } for c in clips],
         }

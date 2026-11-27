@@ -195,8 +195,12 @@ outputs/<视频名>/
 ├── analysis.log                   # 后台分析日志
 ├── hybrid_status.json             # 智能分析阶段与进度
 ├── clips/
-│   ├── highlights.mp4             # 合并集锦
-│   └── rally_001.mp4              # 单回合视频
+│   ├── original/                   # 原始高清画面剪辑
+│   │   ├── highlights.mp4         # 合并集锦
+│   │   └── rally_001.mp4          # 单回合视频
+│   └── annotated/                  # AI 标注画面剪辑
+│       ├── highlights.mp4
+│       └── rally_001.mp4
 ├── position_visualizations/
 │   ├── heatmaps/                  # 独立/叠加热力图
 │   └── scatter_plots/             # 焦点散点图

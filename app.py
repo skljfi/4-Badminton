@@ -124,9 +124,11 @@ def _result_payload(video_path):
     if not video.is_file():
         return None
     rally_count = 0
+    rallies = []
     try:
         with open(save_dir / 'rally_segments.json', encoding='utf-8') as handle:
-            rally_count = len(json.load(handle).get('rallies', []))
+            rallies = json.load(handle).get('rallies', [])
+            rally_count = len(rallies)
     except (OSError, ValueError, TypeError):
         pass
     metadata = {}
@@ -165,6 +167,7 @@ def _result_payload(video_path):
         'scatter': f'/api/output/{stem}/position_visualizations/scatter_plots/match_scatter.png',
         'preview': f'/api/output/{stem}/auto_court_preview.png',
         'rally_count': rally_count,
+        'rallies': rallies,
         'match_format': match_format,
         'focuses': focuses,
         'fps': metadata.get('video', {}).get('fps', 30),

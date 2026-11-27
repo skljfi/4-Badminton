@@ -117,11 +117,30 @@ def translucent_panel(frame, top_left, bottom_right, alpha=0.72):
     cv2.rectangle(frame, top_left, bottom_right, (67, 86, 112), 1, cv2.LINE_AA)
 
 
+def rounded_panel(frame, top_left, bottom_right, radius=16, color=(7, 14, 27),
+                  alpha=.82, border=(67, 86, 112)):
+    x1, y1 = top_left
+    x2, y2 = bottom_right
+    overlay = frame.copy()
+    cv2.rectangle(overlay, (x1 + radius, y1), (x2 - radius, y2), color, -1)
+    cv2.rectangle(overlay, (x1, y1 + radius), (x2, y2 - radius), color, -1)
+    for center in ((x1 + radius, y1 + radius), (x2 - radius, y1 + radius),
+                   (x1 + radius, y2 - radius), (x2 - radius, y2 - radius)):
+        cv2.circle(overlay, center, radius, color, -1, cv2.LINE_AA)
+    cv2.addWeighted(overlay, alpha, frame, 1 - alpha, 0, frame)
+    cv2.rectangle(frame, (x1 + radius, y1), (x2 - radius, y2), border, 1, cv2.LINE_AA)
+
+
 def draw_mini_court(frame, record, x, y, width, height, focus_pair=None):
     translucent_panel(frame, (x, y), (x + width, y + height), 0.78)
     margin = max(8, width // 12)
-    left, top = x + margin, y + margin
-    right, bottom = x + width - margin, y + height - margin
+    available_width, available_height = width - margin * 2, height - margin * 2
+    scale = min(available_width / 6.1, available_height / 13.4)
+    court_width, court_height = 6.1 * scale, 13.4 * scale
+    left = int(x + (width - court_width) / 2)
+    right = int(left + court_width)
+    top = int(y + (height - court_height) / 2)
+    bottom = int(top + court_height)
     line = (150, 166, 190)
     cv2.rectangle(frame, (left, top), (right, bottom), line, 1, cv2.LINE_AA)
     net_y = (top + bottom) // 2
@@ -182,7 +201,7 @@ def team_stance(record, first, second):
     return 'FRONT / BACK' if dy > dx * .85 else 'SIDE / SIDE'
 
 
-def draw_enhanced_overlay(frame, record, rally_id, histories, distances, grids):
+def draw_enhanced_overlay(frame, record, rally_id, histories, distances, grids, focus_pair):
     height, width = frame.shape[:2]
     scale = min(width / 1920, height / 1080)
     players = record.get('players', {})
@@ -201,36 +220,35 @@ def draw_enhanced_overlay(frame, record, rally_id, histories, distances, grids):
             faded = tuple(int(component * (.35 + .65 * alpha)) for component in color)
             cv2.circle(frame, position, radius, faded, -1, cv2.LINE_AA)
 
-    panel_w, panel_h = int(270 * max(.72, scale)), int(210 * max(.72, scale))
+    focus_pair = tuple(focus_pair or ('N0', 'N1'))
+    panel_w, panel_h = int(310 * max(.72, scale)), int(175 * max(.72, scale))
     panel_x = int(18 * max(.72, scale))
     # Keep broadcast scoreboards and channel logos unobstructed.
     panel_y = max(int(height * .18), int(118 * max(.72, scale)))
-    translucent_panel(frame, (panel_x, panel_y), (panel_x + panel_w, panel_y + panel_h), .74)
-    font = max(.42, .55 * scale)
-    small = max(.35, .44 * scale)
-    line_h = max(20, int(27 * max(.72, scale)))
-    cv2.putText(frame, f'RALLY {rally_id:02d}  TACTICAL', (panel_x + 12, panel_y + 25),
-                cv2.FONT_HERSHEY_SIMPLEX, font, (255, 255, 255), 2, cv2.LINE_AA)
-    near_state = team_stance(record, 'N0', 'N1')
-    far_state = team_stance(record, 'F0', 'F1')
-    cv2.putText(frame, f'P1/P2  {near_state}', (panel_x + 12, panel_y + 25 + line_h),
-                cv2.FONT_HERSHEY_SIMPLEX, small, (0, 220, 255), 1, cv2.LINE_AA)
-    cv2.putText(frame, f'P3/P4  {far_state}', (panel_x + 12, panel_y + 25 + line_h * 2),
-                cv2.FONT_HERSHEY_SIMPLEX, small, (255, 130, 230), 1, cv2.LINE_AA)
-    for index, slot in enumerate(SLOTS):
-        row = index // 2
-        col = index % 2
-        tx = panel_x + 12 + col * panel_w // 2
-        ty = panel_y + 25 + line_h * (4 + row * 2)
-        area = len(grids[slot]) * .25
-        cv2.putText(frame, f'P{index + 1}  {distances[slot]:.1f}m', (tx, ty),
-                    cv2.FONT_HERSHEY_SIMPLEX, small, SLOT_COLORS[slot], 1, cv2.LINE_AA)
-        cv2.putText(frame, f'area {area:.1f}m2', (tx, ty + line_h),
-                    cv2.FONT_HERSHEY_SIMPLEX, small * .9, (215, 225, 235), 1, cv2.LINE_AA)
+    rounded_panel(frame, (panel_x, panel_y), (panel_x + panel_w, panel_y + panel_h),
+                  radius=max(8, int(13 * max(.72, scale))), alpha=.82)
+    stance = team_stance(record, focus_pair[0], focus_pair[1])
+    stance_cn = {'FRONT / BACK': '前后站', 'SIDE / SIDE': '左右站'}.get(stance, '数据不足')
+    text_scale = max(.72, scale)
+    text_items = [
+        (f'第 {rally_id} 回合 · {stance_cn}', (panel_x + 14, panel_y + 10),
+         max(15, int(21 * text_scale)), (255, 255, 255)),
+        (f'同队 焦点{SLOTS.index(focus_pair[0])+1} + 焦点{SLOTS.index(focus_pair[1])+1}',
+         (panel_x + 14, panel_y + 43), max(12, int(16 * text_scale)), SLOT_COLORS[focus_pair[0]]),
+    ]
+    for index, slot in enumerate(focus_pair):
+        x = panel_x + 14 + index * panel_w // 2
+        text_items.extend([
+            (f'{"A" if index == 0 else "B"}  {distances[slot]:.1f} 米',
+             (x, panel_y + 78), max(13, int(17 * text_scale)), SLOT_COLORS[slot]),
+            (f'覆盖 {len(grids[slot]) * .25:.1f} ㎡',
+             (x, panel_y + 108), max(11, int(14 * text_scale)), (215, 225, 235)),
+        ])
+    draw_unicode_batch(frame, text_items)
 
     court_w, court_h = int(180 * max(.72, scale)), int(300 * max(.72, scale))
     draw_mini_court(frame, record, width - court_w - int(18 * max(.72, scale)),
-                    panel_y, court_w, court_h)
+                    panel_y, court_w, court_h, focus_pair)
 
 
 def enhance_annotated_clip(input_path, output_path, records, fps, absolute_start_frame,
@@ -249,23 +267,30 @@ def enhance_annotated_clip(input_path, output_path, records, fps, absolute_start
         local_frame = 0
         last_record = None
         last_record_frame = -999
+        active_windows = moving_ball_windows(records, rally_start_frame, rally_end_frame, actual_fps)
+        active_index = 0
+        focus_pair = tuple(focus_pair or ('N0', 'N1'))
         while True:
             ok, frame = cap.read()
             if not ok:
                 break
             absolute_frame = absolute_start_frame + local_frame
             record = records.get(absolute_frame)
-            if rally_start_frame <= absolute_frame <= rally_end_frame and record is not None:
+            while active_index < len(active_windows) and absolute_frame > active_windows[active_index][1]:
+                active_index += 1
+            play_active = (active_index < len(active_windows)
+                           and active_windows[active_index][0] <= absolute_frame <= active_windows[active_index][1])
+            if play_active and rally_start_frame <= absolute_frame <= rally_end_frame and record is not None:
                 update_rally_metrics(record, previous, distances, grids)
                 last_record = record
                 last_record_frame = absolute_frame
             # Bridge only very short detector gaps inside the rally. Never
             # leave tactical graphics over replays, celebrations or close-ups.
-            show_overlay = (rally_start_frame <= absolute_frame <= rally_end_frame
+            show_overlay = (play_active and rally_start_frame <= absolute_frame <= rally_end_frame
                             and last_record is not None
                             and absolute_frame - last_record_frame <= 5)
             if show_overlay:
-                draw_enhanced_overlay(frame, last_record, rally_id, histories, distances, grids)
+                draw_enhanced_overlay(frame, last_record, rally_id, histories, distances, grids, focus_pair)
             writer.write(frame)
             local_frame += 1
         cap.release()
@@ -298,14 +323,21 @@ def draw_review_frame(frame, record, rally_id, histories, distances, grids,
     lime = (65, 245, 205)
     stance = team_stance(record, focus_pair[0], focus_pair[1])
     badge_color = (180, 95, 245) if stance == 'FRONT / BACK' else (40, 175, 245)
-    cv2.rectangle(canvas, (530, 67), (695, 106), badge_color, 2, cv2.LINE_AA)
+    cv2.rectangle(canvas, (18, 18), (24, 102), lime, -1, cv2.LINE_AA)
+    rounded_panel(canvas, (526, 62), (700, 110), radius=12, color=(12, 18, 29), alpha=.92,
+                  border=badge_color)
 
     video = cv2.resize(frame, (720, 405), interpolation=cv2.INTER_AREA)
     canvas[125:530, :] = video
     cv2.line(canvas, (0, 530), (720, 530), lime, 2, cv2.LINE_AA)
+    cv2.rectangle(canvas, (0, 125), (719, 529), (65, 85, 108), 1, cv2.LINE_AA)
 
     draw_mini_court(canvas, record, 18, 565, 168, 300, focus_pair)
-    translucent_panel(canvas, (202, 565), (702, 865), .86)
+    rounded_panel(canvas, (202, 565), (702, 865), radius=14, color=(11, 17, 27), alpha=.9)
+    rounded_panel(canvas, (218, 674), (442, 785), radius=12, color=(14, 22, 35), alpha=.92,
+                  border=SLOT_COLORS[focus_pair[0]])
+    rounded_panel(canvas, (454, 674), (686, 785), radius=12, color=(14, 22, 35), alpha=.92,
+                  border=SLOT_COLORS[focus_pair[1]])
     text_items = []
     stance_cn = {'FRONT / BACK': '前后站', 'SIDE / SIDE': '左右站'}.get(stance, '数据不足')
     text_items.extend([
@@ -326,6 +358,16 @@ def draw_review_frame(frame, record, rally_id, histories, distances, grids,
     speed_text = f'{current_speed:.0f} km/h' if current_speed >= 40 else '数据不足'
     max_text = f'{max_speed:.0f} km/h' if max_speed >= 40 else '--'
     text_items.append((f'当前球速 {speed_text}    最高 {max_text}', (222, 814), 17, lime))
+    front_count = sum(state == 'FRONT / BACK' for state in stance_history)
+    side_count = sum(state == 'SIDE / SIDE' for state in stance_history)
+    stance_total = front_count + side_count
+    front_pct = int(round(front_count / stance_total * 100)) if stance_total else 0
+    side_pct = 100 - front_pct if stance_total else 0
+    bar_x, bar_y, bar_w = 222, 848, 460
+    cv2.rectangle(canvas, (bar_x, bar_y), (bar_x + bar_w, bar_y + 8), (35, 47, 64), -1)
+    cv2.rectangle(canvas, (bar_x, bar_y), (bar_x + int(bar_w * front_pct / 100), bar_y + 8),
+                  (180, 95, 245), -1)
+    text_items.append((f'前后站 {front_pct}%    左右站 {side_pct}%', (222, 832), 14, (190, 204, 220)))
 
     text_items.append(('站位时间轴', (22, 890), 20, (220, 230, 240)))
     x0, y0, bar_w, bar_h = 22, 938, 676, 44
@@ -339,10 +381,16 @@ def draw_review_frame(frame, record, rally_id, histories, distances, grids,
     cursor = x0 + int(np.clip(progress, 0, 1) * bar_w)
     cv2.line(canvas, (cursor, y0 - 8), (cursor, y0 + bar_h + 8), (255, 255, 255), 3)
     cv2.rectangle(canvas, (x0, y0), (x0 + bar_w, y0 + bar_h), (95, 112, 138), 1)
+    rounded_panel(canvas, (22, 1034), (698, 1122), radius=14, color=(10, 17, 27), alpha=.88)
+    total_distance = distances[focus_pair[0]] + distances[focus_pair[1]]
+    dominant = '前后站' if front_pct >= side_pct else '左右站'
     text_items.extend([
         ('紫色：前后站    橙色：左右站', (22, 1000), 15, (175, 190, 208)),
-        ('本地 AI 视觉估算 · 仅供训练复盘参考', (160, 1138), 17, (120, 142, 168)),
-        ('4-BADMINTON', (248, 1200), 28, lime),
+        ('回合摘要', (42, 1048), 19, lime),
+        (f'主要站位：{dominant}    两人总跑动：{total_distance:.1f} 米', (42, 1082), 17, (220, 230, 240)),
+        (f'进度 {int(progress * 100)}%', (600, 1000), 14, (175, 190, 208)),
+        ('本地 AI 视觉估算 · 仅供训练复盘参考', (160, 1152), 17, (120, 142, 168)),
+        ('4-BADMINTON', (248, 1206), 28, lime),
     ])
     draw_unicode_batch(canvas, text_items)
     return canvas

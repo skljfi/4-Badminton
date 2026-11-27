@@ -34,6 +34,8 @@ def main():
                         help='球场画面模板匹配阈值，智能分析会自动调整')
     parser.add_argument('--court-filter-margin', type=float, default=0.75,
                         help='球员脚点允许超出球场的米制容差')
+    parser.add_argument('--pose-confidence', type=float, default=0.25, help='YOLO Pose 检测置信度')
+    parser.add_argument('--pose-imgsz', type=int, default=640, help='YOLO Pose 推理输入尺寸')
     args = parser.parse_args()
 
     load_runtime_dependencies()
@@ -66,6 +68,8 @@ def main():
         write_video=args.write_video == 'true',
         court_match_threshold=args.court_match_threshold,
         court_filter_margin=args.court_filter_margin,
+        pose_confidence=args.pose_confidence,
+        pose_imgsz=args.pose_imgsz,
     )
 
     system.keep_audio = args.audio == 'true'

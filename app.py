@@ -647,7 +647,7 @@ def api_clip():
     if clip_style in {'annotated', 'review'}:
         cmd.extend(['--detections', str(detections_file), '--audio-source', str(video_path)])
         cmd.append('--enhance-annotated' if clip_style == 'annotated' else '--enhance-review')
-    if clip_style == 'review':
+    if clip_style in {'annotated', 'review'}:
         cmd.extend(['--focus-pair', focus_pair])
 
     try:

@@ -75,7 +75,8 @@ class BadmintonAnalysisSystem:
                  pose_mode='balanced', pose_family='rtmpose',
                  yolo_pose_model='yolo11n-pose.pt', show_pose_roi=True,
                   analysis_mode='full', detections_filename='detections.jsonl',
-                  write_video=True, court_match_threshold=0.75, court_filter_margin=0.75):
+                  write_video=True, court_match_threshold=0.75, court_filter_margin=0.75,
+                  pose_confidence=0.25, pose_imgsz=640):
         self.video_path = video_path
         self.show_display = show_display
         self.language = language
@@ -90,6 +91,8 @@ class BadmintonAnalysisSystem:
         self.detections_filename = detections_filename
         self.court_match_threshold = max(-1.0, min(1.0, float(court_match_threshold)))
         self.court_filter_margin = max(0.0, float(court_filter_margin))
+        self.pose_confidence = max(0.01, min(1.0, float(pose_confidence)))
+        self.pose_imgsz = max(320, int(pose_imgsz))
 
 
         self.show_skeletons = show_skeletons
@@ -115,7 +118,11 @@ class BadmintonAnalysisSystem:
         self.rtmpose_processor = None
         if self.analysis_mode != 'shuttle':
             if self.pose_family == 'yolo-pose':
-                self.rtmpose_processor = YOLOPoseProcessor(model_path=self.yolo_pose_model)
+                self.rtmpose_processor = YOLOPoseProcessor(
+                    model_path=self.yolo_pose_model,
+                    conf=getattr(self, 'pose_confidence', 0.25),
+                    imgsz=getattr(self, 'pose_imgsz', 640),
+                )
             else:
                 self.rtmpose_processor = RTMPoseProcessor(mode=self.pose_mode, pose_family=self.pose_family)
         self.yolo_ball_model = YOLO(self.ball_model_path) if self.analysis_mode != 'players' else None

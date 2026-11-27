@@ -571,8 +571,8 @@ function loadTacticalResult(result) {
   tacticalData={records:[],snapshots:[],pairs:[],focusIds:[],fps:result.fps||30,result:result,rallies:result.rallies||[]};
   var focusMap={},ids=(result.focuses||[]).map(function(f){focusMap[f.id]=f.label;return f.id;});
   tacticalData.focusIds=ids;
-  if(ids.length>=4)tacticalData.pairs=[[ids[0],ids[1]],[ids[2],ids[3]]];else if(ids.length>=2)tacticalData.pairs=[[ids[0],ids[1]]];
-  var pairHtml='';tacticalData.pairs.forEach(function(pair,index){pairHtml+='<option value="'+index+'">'+(focusMap[pair[0]]||pair[0])+' + '+(focusMap[pair[1]]||pair[1])+'</option>';});
+  if(ids.indexOf('N0')>=0&&ids.indexOf('N1')>=0&&ids.indexOf('F0')>=0&&ids.indexOf('F1')>=0)tacticalData.pairs=[['N0','N1'],['F0','F1']];else if(ids.length>=2)tacticalData.pairs=[[ids[0],ids[1]]];
+  var pairHtml='';tacticalData.pairs.forEach(function(pair,index){pairHtml+='<option value="'+index+'">同队：'+(focusMap[pair[0]]||pair[0])+' + '+(focusMap[pair[1]]||pair[1])+'</option>';});
   document.getElementById('team-pair').innerHTML=pairHtml||'<option>暂无双人组合</option>';
   var rallyHtml='';tacticalData.rallies.forEach(function(r,index){rallyHtml+='<option value="'+index+'">第 '+(index+1)+' 回合 · '+(r.end_sec-r.start_sec).toFixed(1)+'秒</option>';});
   document.getElementById('tactical-rally').innerHTML=rallyHtml||'<option>暂无回合</option>';
@@ -607,7 +607,7 @@ function buildTacticalAnalysis(){
       for(var i=0;i<2;i++)if(points[i]){seen[i]++;if(prev[i]){var moved=pointDistance(points[i],prev[i]),dt=Math.max(1,record.frame-(prev[i]._frame||record.frame-1))/fps;if(moved>=.02&&moved/dt<=8)dist[i]+=moved;}points[i]._frame=record.frame;prev[i]=points[i];grids[i].add(Math.floor(points[i][0]/.5)+','+Math.floor(points[i][1]/.5));var far=pair[i].charAt(0)==='N';if((far&&points[i][1]>3.35)||(!far&&points[i][1]<10.05))net[i]++;}
       if(points[0]&&points[1]){var nx=Math.abs(points[0][0]-points[1][0])/6.1,ny=Math.abs(points[0][1]-points[1][1])/6.7,raw=ny>nx*.85?'frontback':'side';if(raw!==candidate){candidate=raw;candidateCount=1}else candidateCount++;if(stable===null)stable=raw;if(raw!==stable&&candidateCount>=4){stable=raw;switches++;}if(stable==='frontback')front++;else side++;}
       var ball=(record.shuttlecock||{}).image,isHit=false;if(ball){var bp=[+ball[0],+ball[1],record.frame];ballHistory.push(bp);if(ballHistory.length>3)ballHistory.shift();if(ballHistory.length>=3){var a=ballHistory[0],b=ballHistory[1],c=ballHistory[2],v1=[b[0]-a[0],b[1]-a[1]],v2=[c[0]-b[0],c[1]-b[1]],n1=Math.hypot(v1[0],v1[1]),n2=Math.hypot(v2[0],v2[1]),cos=n1&&n2?(v1[0]*v2[0]+v1[1]*v2[1])/(n1*n2):1;if(cos<.25&&record.frame-lastHit>5){hits++;lastHit=record.frame;isHit=true;}maxSpeed=Math.max(maxSpeed,Math.min(350,n2*metersPerPixel*fps/Math.max(1,c[2]-b[2])*3.6));}}
-      var total=front+side;snapshots.push({rallyIndex:rallyIndex,rally:rally,frame:record.frame,time:+(record.time_sec||record.frame/fps),state:stable,points:[points[0]||prev[0],points[1]||prev[1]],allPoints:Object.assign({},allPrev),frontPct:total?front/total*100:0,sidePct:total?side/total*100:0,dist:[dist[0],dist[1]],area:[grids[0].size*.25,grids[1].size*.25],net:[seen[0]?net[0]/seen[0]*100:0,seen[1]?net[1]/seen[1]*100:0],hits:hits,switches:switches,maxSpeed:maxSpeed,isHit:isHit});
+      var total=front+side;snapshots.push({rallyIndex:rallyIndex,rally:rally,frame:record.frame,time:+(record.time_sec||record.frame/fps),state:stable,pairAvailable:seen[0]>=5&&seen[1]>=5,points:[points[0]||prev[0],points[1]||prev[1]],allPoints:Object.assign({},allPrev),frontPct:total?front/total*100:0,sidePct:total?side/total*100:0,dist:[dist[0],dist[1]],area:[grids[0].size*.25,grids[1].size*.25],net:[seen[0]?net[0]/seen[0]*100:0,seen[1]?net[1]/seen[1]*100:0],hits:hits,switches:switches,maxSpeed:maxSpeed,isHit:isHit});
     });
   });
   tacticalData.snapshots=snapshots;drawTacticalTimeline();updateTacticalReplay();
@@ -618,6 +618,11 @@ function setTacticalInactive(text){var badge=document.getElementById('stance-bad
 function updateTacticalReplay(){
   var video=document.getElementById('rvideo'),active=currentRally(video.currentTime||0);if(!active){setTacticalInactive();drawTacticalTimeline(video.currentTime||0);return;}
   document.getElementById('tactical-rally').value=String(active.index);var s=nearestRallySnapshot(video.currentTime||0,active.index);if(!s){setTacticalInactive('等待识别');return;}
+  if(!s.pairAvailable||!s.state){
+    var missingBadge=document.getElementById('stance-badge');missingBadge.className='stance-badge';missingBadge.textContent='搭档数据不足';
+    document.getElementById('front-fill').style.width='0%';document.getElementById('side-fill').style.width='0%';document.getElementById('front-pct').textContent='0%';document.getElementById('side-pct').textContent='0%';
+    document.getElementById('metric-dist-a').textContent=s.dist[0].toFixed(1)+' m';document.getElementById('metric-dist-b').textContent='—';document.getElementById('metric-area-a').textContent=s.area[0].toFixed(1)+' ㎡';document.getElementById('metric-area-b').textContent='—';document.getElementById('metric-net-a').textContent=Math.round(s.net[0])+'%';document.getElementById('metric-net-b').textContent='—';document.getElementById('metric-hits').textContent='—';document.getElementById('metric-switches').textContent='—';document.getElementById('metric-speed').textContent='数据不足';drawTacticalCourt(s);drawTacticalTimeline(video.currentTime||0);return;
+  }
   var badge=document.getElementById('stance-badge');badge.className='stance-badge '+(s.state==='frontback'?'frontback':'side');badge.textContent=s.state==='frontback'?'前后站':'左右站';
   document.getElementById('front-fill').style.width=s.frontPct.toFixed(1)+'%';document.getElementById('side-fill').style.width=s.sidePct.toFixed(1)+'%';document.getElementById('front-pct').textContent=Math.round(s.frontPct)+'%';document.getElementById('side-pct').textContent=Math.round(s.sidePct)+'%';
   document.getElementById('metric-dist-a').textContent=s.dist[0].toFixed(1)+' m';document.getElementById('metric-dist-b').textContent=s.dist[1].toFixed(1)+' m';document.getElementById('metric-area-a').textContent=s.area[0].toFixed(1)+' ㎡';document.getElementById('metric-area-b').textContent=s.area[1].toFixed(1)+' ㎡';document.getElementById('metric-net-a').textContent=Math.round(s.net[0])+'%';document.getElementById('metric-net-b').textContent=Math.round(s.net[1])+'%';document.getElementById('metric-hits').textContent=s.hits;document.getElementById('metric-switches').textContent=s.switches;document.getElementById('metric-speed').textContent=s.maxSpeed>=40?('约 '+Math.round(s.maxSpeed)+' km/h'):'数据不足';drawTacticalCourt(s);drawTacticalTimeline(video.currentTime||0);
@@ -626,26 +631,26 @@ function updateTacticalReplay(){
 function drawTacticalCourt(snapshot){
   var c=document.getElementById('tactical-court'),ctx=c.getContext('2d'),w=c.width,h=c.height,pad=18;
   ctx.clearRect(0,0,w,h);ctx.fillStyle='#07111f';ctx.fillRect(0,0,w,h);ctx.strokeStyle='#64748b';ctx.lineWidth=2;
-  ctx.strokeRect(pad,pad,w-2*pad,h-2*pad);ctx.beginPath();ctx.moveTo(pad,h/2);ctx.lineTo(w-pad,h/2);ctx.stroke();
-  ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(w/2,pad);ctx.lineTo(w/2,h/2-55);ctx.moveTo(w/2,h/2+55);ctx.lineTo(w/2,h-pad);ctx.stroke();
+  function mapCourt(x,y){return [pad+x/6.1*(w-2*pad),pad+y/13.4*(h-2*pad)];}
+  ctx.strokeRect(pad,pad,w-2*pad,h-2*pad);var a,b;ctx.lineWidth=1;
+  [.46,5.64].forEach(function(x){a=mapCourt(x,0);b=mapCourt(x,13.4);ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();});
+  [.76,4.72,6.7,8.68,12.64].forEach(function(y){a=mapCourt(0,y);b=mapCourt(6.1,y);ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();});
+  [[.76,4.72],[8.68,12.64]].forEach(function(range){a=mapCourt(3.05,range[0]);b=mapCourt(3.05,range[1]);ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();});
   function map(p){return [pad+p[0]/6.1*(w-2*pad),pad+p[1]/13.4*(h-2*pad)];}
   if(!snapshot){ctx.fillStyle='#64748b';ctx.font='14px sans-serif';ctx.textAlign='center';ctx.fillText('非比赛画面',w/2,h/2);return;}
   var palette=['#ff5d5d','#ffb347','#55c2ff','#c77dff'];
   var pair=tacticalData.pairs[Number(document.getElementById('team-pair').value)||0]||[];
-  var mappedSelected=[];
   tacticalData.focusIds.forEach(function(slot,index){
     var point=(snapshot.allPoints||{})[slot];if(!point)return;var q=map(point),selected=pair.indexOf(slot)>=0;
     ctx.globalAlpha=selected?1:.42;ctx.fillStyle=palette[index%palette.length];ctx.beginPath();ctx.arc(q[0],q[1],selected?5:4,0,Math.PI*2);ctx.fill();
     ctx.globalAlpha=1;ctx.fillStyle=palette[index%palette.length];ctx.font='bold 9px sans-serif';ctx.textAlign='left';ctx.fillText('P'+(index+1),q[0]+6,q[1]-5);
-    if(selected)mappedSelected.push(q);
   });
-  if(mappedSelected.length===2){ctx.strokeStyle=snapshot.state==='frontback'?'#a78bfa':'#f59e0b';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(mappedSelected[0][0],mappedSelected[0][1]);ctx.lineTo(mappedSelected[1][0],mappedSelected[1][1]);ctx.stroke();}
 }
 
 function drawTacticalTimeline(currentTime){
   var c=document.getElementById('tactical-timeline'),ctx=c.getContext('2d'),video=document.getElementById('rvideo'),active=currentRally(currentTime===undefined?video.currentTime:currentTime),index=active?active.index:(Number(document.getElementById('tactical-rally').value)||0),r=tacticalData.rallies[index];
   ctx.clearRect(0,0,c.width,c.height);ctx.fillStyle='#111827';ctx.fillRect(0,0,c.width,c.height);if(!r)return;var a=tacticalData.snapshots.filter(function(s){return s.rallyIndex===index}),duration=Math.max(.1,r.end_sec-r.start_sec);document.getElementById('tactical-timeline-title').textContent='第 '+(index+1)+' 回合时间轴 · '+duration.toFixed(1)+'秒（点击可跳转）';
-  for(var i=0;i<a.length-1;i++){var x=(a[i].time-r.start_sec)/duration*c.width,x2=(a[i+1].time-r.start_sec)/duration*c.width;ctx.fillStyle=a[i].state==='frontback'?'#8b5cf6':'#f59e0b';ctx.fillRect(x,18,Math.max(1,x2-x),30);if(a[i].isHit){ctx.fillStyle='#fff';ctx.fillRect(x,10,2,46);}}
+  for(var i=0;i<a.length-1;i++){if(!a[i].pairAvailable||!a[i].state)continue;var x=(a[i].time-r.start_sec)/duration*c.width,x2=(a[i+1].time-r.start_sec)/duration*c.width;ctx.fillStyle=a[i].state==='frontback'?'#8b5cf6':'#f59e0b';ctx.fillRect(x,18,Math.max(1,x2-x),30);if(a[i].isHit){ctx.fillStyle='#fff';ctx.fillRect(x,10,2,46);}}
   if(currentTime!==undefined&&currentTime>=r.start_sec&&currentTime<=r.end_sec){var cursor=(currentTime-r.start_sec)/duration*c.width;ctx.fillStyle='#38bdf8';ctx.fillRect(cursor-2,5,4,58);}
 }
 
@@ -686,7 +691,7 @@ function doClip() {
   var source = document.getElementById('clip-source').value;
   var overwrite = document.getElementById('clip-overwrite').checked;
   fetch('/api/clip', {method:'POST', headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({video:selVideo, mode:mode, style:source, overwrite:overwrite})})
+    body:JSON.stringify({video:selVideo, mode:mode, style:source, overwrite:overwrite,pair:(tacticalData.pairs[Number(document.getElementById('team-pair').value)||0]||[]).join(',')})})
   .then(function(r){return r.json()}).then(function(d){
     btn.textContent = '✂️ 生成回合剪辑';
     if (d.ok && d.clips) {

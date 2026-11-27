@@ -75,7 +75,7 @@ class BadmintonAnalysisSystem:
                  pose_mode='balanced', pose_family='rtmpose',
                  yolo_pose_model='yolo11n-pose.pt', show_pose_roi=True,
                   analysis_mode='full', detections_filename='detections.jsonl',
-                  write_video=True, court_match_threshold=0.75):
+                  write_video=True, court_match_threshold=0.75, court_filter_margin=0.75):
         self.video_path = video_path
         self.show_display = show_display
         self.language = language
@@ -89,6 +89,7 @@ class BadmintonAnalysisSystem:
         self.write_video = write_video
         self.detections_filename = detections_filename
         self.court_match_threshold = max(-1.0, min(1.0, float(court_match_threshold)))
+        self.court_filter_margin = max(0.0, float(court_filter_margin))
 
 
         self.show_skeletons = show_skeletons
@@ -157,7 +158,8 @@ class BadmintonAnalysisSystem:
                 rtmpose_processor=self.rtmpose_processor,
                 show_skeletons=self.show_skeletons,
                 show_player_trajectories=self.show_player_trajectories,
-                show_performance_stats=False
+                show_performance_stats=False,
+                court_filter_margin=self.court_filter_margin,
             )
         
 

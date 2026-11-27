@@ -71,6 +71,14 @@ class PlayerTrackerTest(unittest.TestCase):
         self.assertIsNotNone(tracker.players["F0"])
         self.assertIsNone(tracker.players["N0"])
 
+    def test_focus_labels_do_not_change_after_doubles_upgrade(self):
+        tracker, _writer = self.make_tracker()
+        self.assertEqual(tracker.get_focus_label("F0"), "P3")
+        for frame in range(1, 13):
+            self.update(tracker, frame, [(25, 25), (70, 30), (30, 70), (75, 75)])
+        self.assertEqual(tracker.get_match_format()["type"], "doubles")
+        self.assertEqual(tracker.get_focus_label("F0"), "P3")
+
 
 if __name__ == "__main__":
     unittest.main()

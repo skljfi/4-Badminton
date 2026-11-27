@@ -32,6 +32,8 @@ def main():
     parser.add_argument('--write-video', choices=['true', 'false'], default='true', help='是否生成标注视频')
     parser.add_argument('--court-match-threshold', type=float, default=0.75,
                         help='球场画面模板匹配阈值，智能分析会自动调整')
+    parser.add_argument('--court-filter-margin', type=float, default=0.75,
+                        help='球员脚点允许超出球场的米制容差')
     args = parser.parse_args()
 
     load_runtime_dependencies()
@@ -63,6 +65,7 @@ def main():
         detections_filename=args.detections_name,
         write_video=args.write_video == 'true',
         court_match_threshold=args.court_match_threshold,
+        court_filter_margin=args.court_filter_margin,
     )
 
     system.keep_audio = args.audio == 'true'

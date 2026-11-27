@@ -206,16 +206,18 @@ outputs/<视频名>/
 ├── court_annotations.txt          # 用户确认的球场四角
 ├── analysis.log                   # 后台分析日志
 ├── hybrid_status.json             # 智能分析阶段与进度
-├── clips/
-│   ├── original/                   # 原始高清画面剪辑
-│   │   ├── highlights.mp4         # 合并集锦
-│   │   └── rally_001.mp4          # 单回合视频
-│   ├── annotated/                  # AI 标注画面剪辑
-│   │   ├── highlights.mp4
-│   │   └── rally_001.mp4
-│   └── review/                     # 9:16 竖屏战术复盘
-│       ├── highlights.mp4
-│       └── highlights_时间戳.mp4   # 选择“不覆盖”时新增
+├── exports/
+│   ├── 01_original/                # 原始高清画面
+│   │   ├── highlights/             # 合并集锦
+│   │   └── rallies/                # 单回合文件
+│   ├── 02_ai_annotated/            # 横屏 AI 标注
+│   │   ├── highlights/
+│   │   └── rallies/
+│   └── 03_tactical_review_vertical/ # 9:16 竖屏战术复盘
+│       ├── highlights/
+│       │   ├── highlights.mp4
+│       │   └── highlights_时间戳.mp4 # 选择“不覆盖”时新增
+│       └── rallies/
 ├── position_visualizations/
 │   ├── heatmaps/                  # 独立/叠加热力图
 │   └── scatter_plots/             # 焦点散点图

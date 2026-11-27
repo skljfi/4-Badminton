@@ -121,9 +121,11 @@ class PlayerTracker:
         return [slot for slot in self.SLOT_NAMES if self.players.get(slot) is not None]
 
     def get_focus_label(self, slot):
-        slots = self.get_focus_slots()
-        if slot in slots:
-            return f"P{slots.index(slot) + 1}"
+        # Labels must never change when match-format confidence changes. In the
+        # old behavior F0 could be P2 during warm-up, then become P3 after the
+        # tracker upgraded the match to doubles.
+        if slot in self.SLOT_NAMES:
+            return f"P{self.SLOT_NAMES.index(slot) + 1}"
         return slot
 
     def _active_slots(self, region):

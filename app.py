@@ -582,10 +582,13 @@ def api_clip():
     mode = data.get('mode', 'highlights')
     clip_style = data.get('style', data.get('source', 'original'))
     overwrite = bool(data.get('overwrite', False))
+    focus_pair = data.get('pair') or 'N0,N1'
     if mode not in {'highlights', 'clips'}:
         return jsonify({'error': '不支持的剪辑模式'}), 400
     if clip_style not in {'original', 'annotated', 'review'}:
         return jsonify({'error': '不支持的导出风格'}), 400
+    if focus_pair not in {'N0,N1', 'F0,F1'}:
+        return jsonify({'error': '只能选择同队焦点组合'}), 400
     try:
         padding = max(0.0, min(10.0, float(data.get('padding', 1.5))))
     except (TypeError, ValueError):
@@ -606,9 +609,15 @@ def api_clip():
         # padding would duplicate several seconds around every hard cut.
         padding = 0.0
 
-    # Every visual style owns a separate directory and can never overwrite a
-    # different style. Non-overwrite runs receive a timestamped filename.
-    clip_output_dir = save_dir / 'clips' / clip_style
+    # Numbered style and mode directories keep exported videos self-explanatory
+    # while ensuring one style/mode can never overwrite another.
+    style_dirs = {
+        'original': '01_original',
+        'annotated': '02_ai_annotated',
+        'review': '03_tactical_review_vertical',
+    }
+    mode_dir = 'highlights' if mode == 'highlights' else 'rallies'
+    clip_output_dir = save_dir / 'exports' / style_dirs[clip_style] / mode_dir
     clip_output_dir.mkdir(parents=True, exist_ok=True)
 
     # Hybrid analysis keeps timestamps aligned, so final highlights should use
@@ -638,6 +647,8 @@ def api_clip():
     if clip_style in {'annotated', 'review'}:
         cmd.extend(['--detections', str(detections_file), '--audio-source', str(video_path)])
         cmd.append('--enhance-annotated' if clip_style == 'annotated' else '--enhance-review')
+    if clip_style == 'review':
+        cmd.extend(['--focus-pair', focus_pair])
 
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace',
@@ -665,10 +676,11 @@ def api_clip():
             'style': clip_style,
             'source': clip_style,
             'overwrite': overwrite,
+            'pair': focus_pair,
             'padding': padding,
             'clips': [{
                 'name': c.name,
-                'url': f'/api/output/{video_path.stem}/clips/{clip_style}/{c.name}?v={c.stat().st_mtime_ns}',
+                'url': f'/api/output/{video_path.stem}/exports/{style_dirs[clip_style]}/{mode_dir}/{c.name}?v={c.stat().st_mtime_ns}',
                 'size_mb': round(c.stat().st_size / 1024 / 1024, 1),
             } for c in clips],
         }

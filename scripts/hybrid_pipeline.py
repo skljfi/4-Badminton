@@ -293,7 +293,8 @@ def main():
                       "--yolo-pose-model", args.pose_model, "--language", args.language,
                       "--player-stats", "false", "--court-trajectory", "false",
                       "--player-trajectories", "false", "--pose-roi", "false",
-                      "--court-match-threshold", str(court_threshold)] + common
+                      "--court-match-threshold", str(court_threshold),
+                      "--court-filter-margin", "0.0"] + common
     shuttle_command = [python, str(ROOT / "main.py"), "--video-path", str(video),
                        "--template-path", str(view_template), "--output-dir", str(shuttle_dir),
                        "--analysis-mode", "shuttle", "--detections-name", "shuttle.jsonl",

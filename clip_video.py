@@ -17,6 +17,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from PIL import Image, ImageDraw, ImageFont
 
 from badminton_analysis.runtime import h264_encode_args, require_executable
 
@@ -42,6 +43,28 @@ SLOT_COLORS = {
     'N0': (0, 245, 255), 'N1': (0, 165, 255),
     'F0': (255, 100, 210), 'F1': (210, 100, 255),
 }
+FONT_PATHS = [
+    Path(__file__).with_name('simhei.ttf'),
+    Path('C:/Windows/Fonts/msyh.ttc'),
+    Path('C:/Windows/Fonts/simhei.ttf'),
+    Path('/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc'),
+]
+CHINESE_FONT = next((path for path in FONT_PATHS if path.exists()), None)
+FONT_CACHE = {}
+
+
+def draw_unicode_batch(frame, items):
+    if not items:
+        return
+    image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(image)
+    for text, position, size, color in items:
+        if CHINESE_FONT:
+            font = FONT_CACHE.setdefault(size, ImageFont.truetype(str(CHINESE_FONT), size))
+            draw.text(position, text, font=font, fill=(color[2], color[1], color[0]))
+        else:
+            draw.text(position, text, fill=(color[2], color[1], color[0]))
+    frame[:] = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
 
 
 def load_detection_records(path):
@@ -63,7 +86,7 @@ def translucent_panel(frame, top_left, bottom_right, alpha=0.72):
     cv2.rectangle(frame, top_left, bottom_right, (67, 86, 112), 1, cv2.LINE_AA)
 
 
-def draw_mini_court(frame, record, x, y, width, height):
+def draw_mini_court(frame, record, x, y, width, height, focus_pair=None):
     translucent_panel(frame, (x, y), (x + width, y + height), 0.78)
     margin = max(8, width // 12)
     left, top = x + margin, y + margin
@@ -78,17 +101,26 @@ def draw_mini_court(frame, record, x, y, width, height):
     center_x = (left + right) // 2
     cv2.line(frame, (center_x, top), (center_x, net_y - service), line, 1, cv2.LINE_AA)
     cv2.line(frame, (center_x, net_y + service), (center_x, bottom), line, 1, cv2.LINE_AA)
+    singles = int((right - left) * .46 / 6.1)
+    cv2.line(frame, (left + singles, top), (left + singles, bottom), line, 1, cv2.LINE_AA)
+    cv2.line(frame, (right - singles, top), (right - singles, bottom), line, 1, cv2.LINE_AA)
+    back_service = int((bottom - top) * .76 / 13.4)
+    cv2.line(frame, (left, top + back_service), (right, top + back_service), line, 1, cv2.LINE_AA)
+    cv2.line(frame, (left, bottom - back_service), (right, bottom - back_service), line, 1, cv2.LINE_AA)
 
     players = record.get('players', {})
+    selected_slots = list(focus_pair or [])
     for index, slot in enumerate(SLOTS):
         point = (players.get(slot) or {}).get('court')
         if not point or len(point) < 2:
             continue
         px = int(left + np.clip(float(point[0]) / 6.1, 0, 1) * (right - left))
         py = int(top + np.clip(float(point[1]) / 13.4, 0, 1) * (bottom - top))
-        color = SLOT_COLORS[slot]
-        cv2.circle(frame, (px, py), max(4, width // 30), color, -1, cv2.LINE_AA)
-        cv2.putText(frame, f'P{index + 1}', (px + 5, py - 5), cv2.FONT_HERSHEY_SIMPLEX,
+        selected = not selected_slots or slot in selected_slots
+        color = SLOT_COLORS[slot] if selected else tuple(int(value * .35) for value in SLOT_COLORS[slot])
+        cv2.circle(frame, (px, py), max(4, width // (28 if selected else 36)), color, -1, cv2.LINE_AA)
+        label = ('A' if selected_slots.index(slot) == 0 else 'B') if slot in selected_slots else f'P{index + 1}'
+        cv2.putText(frame, label, (px + 5, py - 5), cv2.FONT_HERSHEY_SIMPLEX,
                     max(.32, width / 430), color, 1, cv2.LINE_AA)
 
 
@@ -171,7 +203,7 @@ def draw_enhanced_overlay(frame, record, rally_id, histories, distances, grids):
 
 
 def enhance_annotated_clip(input_path, output_path, records, fps, absolute_start_frame,
-                           rally_id, rally_start_frame, rally_end_frame):
+                           rally_id, rally_start_frame, rally_end_frame, focus_pair=None):
     cap = cv2.VideoCapture(str(input_path))
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
@@ -225,7 +257,7 @@ def draw_short_trajectories(frame, record, histories):
 
 
 def draw_review_frame(frame, record, rally_id, histories, distances, grids,
-                      stance_history, progress, current_speed, max_speed):
+                      stance_history, progress, current_speed, max_speed, focus_pair):
     draw_short_trajectories(frame, record, histories)
     canvas = np.zeros((1280, 720, 3), dtype=np.uint8)
     canvas[:] = (8, 12, 20)
@@ -233,43 +265,38 @@ def draw_review_frame(frame, record, rally_id, histories, distances, grids,
         canvas[y, :, 0] = min(30, 8 + y // 90)
 
     lime = (65, 245, 205)
-    cv2.putText(canvas, '4-BADMINTON  AI RALLY REVIEW', (28, 52),
-                cv2.FONT_HERSHEY_SIMPLEX, .78, lime, 2, cv2.LINE_AA)
-    cv2.putText(canvas, f'RALLY {rally_id:02d}  |  TACTICAL REPLAY', (29, 91),
-                cv2.FONT_HERSHEY_SIMPLEX, .56, (220, 230, 240), 1, cv2.LINE_AA)
-    stance = team_stance(record, 'N0', 'N1')
+    stance = team_stance(record, focus_pair[0], focus_pair[1])
     badge_color = (180, 95, 245) if stance == 'FRONT / BACK' else (40, 175, 245)
     cv2.rectangle(canvas, (530, 67), (695, 106), badge_color, 2, cv2.LINE_AA)
-    cv2.putText(canvas, stance, (542, 93), cv2.FONT_HERSHEY_SIMPLEX, .43,
-                (255, 255, 255), 1, cv2.LINE_AA)
 
     video = cv2.resize(frame, (720, 405), interpolation=cv2.INTER_AREA)
     canvas[125:530, :] = video
     cv2.line(canvas, (0, 530), (720, 530), lime, 2, cv2.LINE_AA)
 
-    draw_mini_court(canvas, record, 18, 565, 168, 300)
+    draw_mini_court(canvas, record, 18, 565, 168, 300, focus_pair)
     translucent_panel(canvas, (202, 565), (702, 865), .86)
-    cv2.putText(canvas, 'RALLY METRICS', (222, 600), cv2.FONT_HERSHEY_SIMPLEX,
-                .58, (255, 255, 255), 2, cv2.LINE_AA)
-    cv2.putText(canvas, f'P1 / P2   {team_stance(record, "N0", "N1")}', (222, 636),
-                cv2.FONT_HERSHEY_SIMPLEX, .46, SLOT_COLORS['N0'], 1, cv2.LINE_AA)
-    cv2.putText(canvas, f'P3 / P4   {team_stance(record, "F0", "F1")}', (222, 670),
-                cv2.FONT_HERSHEY_SIMPLEX, .46, SLOT_COLORS['F0'], 1, cv2.LINE_AA)
-    for index, slot in enumerate(SLOTS):
-        row, col = divmod(index, 2)
-        x = 222 + col * 236
-        y = 720 + row * 70
-        cv2.putText(canvas, f'P{index + 1}  DIST {distances[slot]:.1f}m', (x, y),
-                    cv2.FONT_HERSHEY_SIMPLEX, .43, SLOT_COLORS[slot], 1, cv2.LINE_AA)
-        cv2.putText(canvas, f'COVER {len(grids[slot]) * .25:.1f}m2', (x, y + 28),
-                    cv2.FONT_HERSHEY_SIMPLEX, .39, (205, 218, 232), 1, cv2.LINE_AA)
-    speed_text = f'{current_speed:.0f} km/h' if current_speed >= 40 else 'DATA LOW'
+    text_items = []
+    stance_cn = {'FRONT / BACK': '前后站', 'SIDE / SIDE': '左右站'}.get(stance, '数据不足')
+    text_items.extend([
+        ('羽毛球 AI 赛后复盘', (28, 18), 34, lime),
+        (f'第 {rally_id} 回合 · 战术复盘', (29, 72), 20, (220, 230, 240)),
+        (stance_cn, (552, 74), 18, (255, 255, 255)),
+        ('战术数据', (222, 578), 24, (255, 255, 255)),
+        (f'同队：焦点 {SLOTS.index(focus_pair[0])+1} + 焦点 {SLOTS.index(focus_pair[1])+1}',
+         (222, 620), 18, SLOT_COLORS[focus_pair[0]]),
+    ])
+    for index, slot in enumerate(focus_pair):
+        x = 222 + index * 236
+        y = 720
+        text_items.extend([
+            (f'{"A" if index==0 else "B"}  跑动 {distances[slot]:.1f} 米', (x, y - 20), 18, SLOT_COLORS[slot]),
+            (f'覆盖 {len(grids[slot]) * .25:.1f} 平方米', (x, y + 15), 16, (205, 218, 232)),
+        ])
+    speed_text = f'{current_speed:.0f} km/h' if current_speed >= 40 else '数据不足'
     max_text = f'{max_speed:.0f} km/h' if max_speed >= 40 else '--'
-    cv2.putText(canvas, f'SHUTTLE  {speed_text}    MAX  {max_text}', (222, 842),
-                cv2.FONT_HERSHEY_SIMPLEX, .43, lime, 1, cv2.LINE_AA)
+    text_items.append((f'当前球速 {speed_text}    最高 {max_text}', (222, 814), 17, lime))
 
-    cv2.putText(canvas, 'FORMATION TIMELINE', (22, 915), cv2.FONT_HERSHEY_SIMPLEX,
-                .48, (220, 230, 240), 1, cv2.LINE_AA)
+    text_items.append(('站位时间轴', (22, 890), 20, (220, 230, 240)))
     x0, y0, bar_w, bar_h = 22, 938, 676, 44
     cv2.rectangle(canvas, (x0, y0), (x0 + bar_w, y0 + bar_h), (31, 42, 59), -1)
     if stance_history:
@@ -281,17 +308,17 @@ def draw_review_frame(frame, record, rally_id, histories, distances, grids,
     cursor = x0 + int(np.clip(progress, 0, 1) * bar_w)
     cv2.line(canvas, (cursor, y0 - 8), (cursor, y0 + bar_h + 8), (255, 255, 255), 3)
     cv2.rectangle(canvas, (x0, y0), (x0 + bar_w, y0 + bar_h), (95, 112, 138), 1)
-    cv2.putText(canvas, 'PURPLE: FRONT/BACK   ORANGE: SIDE/SIDE', (22, 1017),
-                cv2.FONT_HERSHEY_SIMPLEX, .39, (175, 190, 208), 1, cv2.LINE_AA)
-    cv2.putText(canvas, 'LOCAL AI ANALYSIS  |  VISUAL ESTIMATES ONLY', (116, 1175),
-                cv2.FONT_HERSHEY_SIMPLEX, .47, (120, 142, 168), 1, cv2.LINE_AA)
-    cv2.putText(canvas, '4-BADMINTON', (247, 1230), cv2.FONT_HERSHEY_SIMPLEX,
-                .78, lime, 2, cv2.LINE_AA)
+    text_items.extend([
+        ('紫色：前后站    橙色：左右站', (22, 1000), 15, (175, 190, 208)),
+        ('本地 AI 视觉估算 · 仅供训练复盘参考', (160, 1138), 17, (120, 142, 168)),
+        ('4-BADMINTON', (248, 1200), 28, lime),
+    ])
+    draw_unicode_batch(canvas, text_items)
     return canvas
 
 
 def enhance_review_clip(input_path, output_path, records, fps, absolute_start_frame,
-                        rally_id, rally_start_frame, rally_end_frame):
+                        rally_id, rally_start_frame, rally_end_frame, focus_pair=None):
     cap = cv2.VideoCapture(str(input_path))
     actual_fps = cap.get(cv2.CAP_PROP_FPS) or fps
     total = max(1, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
@@ -308,6 +335,7 @@ def enhance_review_clip(input_path, output_path, records, fps, absolute_start_fr
         last_record = None
         last_record_frame = -999
         local_frame = 0
+        focus_pair = tuple(focus_pair or ('N0', 'N1'))
         while True:
             ok, frame = cap.read()
             if not ok:
@@ -320,7 +348,7 @@ def enhance_review_clip(input_path, output_path, records, fps, absolute_start_fr
             show = (last_record is not None and rally_start_frame <= absolute_frame <= rally_end_frame
                     and absolute_frame - last_record_frame <= 5)
             if show:
-                stance = team_stance(last_record, 'N0', 'N1')
+                stance = team_stance(last_record, focus_pair[0], focus_pair[1])
                 if stance != '--':
                     stance_history.append(stance)
                 ball = (last_record.get('shuttlecock') or {}).get('image')
@@ -338,13 +366,12 @@ def enhance_review_clip(input_path, output_path, records, fps, absolute_start_fr
                     previous_ball = (float(ball[0]), float(ball[1]), absolute_frame)
                 progress = (local_frame + 1) / total
                 canvas = draw_review_frame(frame, last_record, rally_id, histories, distances, grids,
-                                           stance_history, progress, speed, max_speed)
+                                           stance_history, progress, speed, max_speed, focus_pair)
             else:
                 canvas = np.zeros((1280, 720, 3), dtype=np.uint8)
                 video = cv2.resize(frame, (720, 405), interpolation=cv2.INTER_AREA)
                 canvas[125:530, :] = video
-                cv2.putText(canvas, '4-BADMINTON  AI RALLY REVIEW', (28, 52),
-                            cv2.FONT_HERSHEY_SIMPLEX, .78, (65, 245, 205), 2, cv2.LINE_AA)
+                draw_unicode_batch(canvas, [('羽毛球 AI 赛后复盘', (28, 18), 34, (65, 245, 205))])
             writer.write(canvas)
             local_frame += 1
         cap.release()
@@ -369,7 +396,7 @@ def mux_original_audio(video_path, audio_source, start, duration, output_path):
 
 def clip_clips(video_path, rallies, output_dir, fps, padding_sec=1.0,
                records=None, enhance_annotated=False, enhance_review=False,
-               audio_source=None, name_suffix=''):
+               audio_source=None, name_suffix='', focus_pair=None):
     """每个回合单独输出为一个视频文件"""
     os.makedirs(output_dir, exist_ok=True)
     ffmpeg = find_ffmpeg()
@@ -389,7 +416,7 @@ def clip_clips(video_path, rallies, output_dir, fps, padding_sec=1.0,
             enhanced_path = os.path.join(output_dir, f"_enhanced_{r['id']:03d}.mp4")
             renderer = enhance_review_clip if enhance_review else enhance_annotated_clip
             renderer(out_path, enhanced_path, records or {}, fps, int(round(start * fps)),
-                     int(r['id']), int(r['start_frame']), int(r['end_frame']))
+                     int(r['id']), int(r['start_frame']), int(r['end_frame']), focus_pair)
             os.replace(enhanced_path, out_path)
             mux_original_audio(out_path, audio_source, start, duration, out_path)
 
@@ -402,7 +429,7 @@ def clip_clips(video_path, rallies, output_dir, fps, padding_sec=1.0,
 
 def clip_highlights(video_path, rallies, output_dir, fps, padding_sec=2.0,
                     records=None, enhance_annotated=False, enhance_review=False,
-                    audio_source=None, name_suffix=''):
+                    audio_source=None, name_suffix='', focus_pair=None):
     """将所有回合拼接为一个集锦视频"""
     os.makedirs(output_dir, exist_ok=True)
     ffmpeg = find_ffmpeg()
@@ -422,7 +449,7 @@ def clip_highlights(video_path, rallies, output_dir, fps, padding_sec=2.0,
                 enhanced_path = os.path.join(tmp, f"enhanced_{i:04d}.mp4")
                 renderer = enhance_review_clip if enhance_review else enhance_annotated_clip
                 renderer(clip_path, enhanced_path, records or {}, fps, int(round(start * fps)),
-                         int(r['id']), int(r['start_frame']), int(r['end_frame']))
+                         int(r['id']), int(r['start_frame']), int(r['end_frame']), focus_pair)
                 os.replace(enhanced_path, clip_path)
                 mux_original_audio(clip_path, audio_source, start, end - start, clip_path)
             if os.path.exists(clip_path):
@@ -480,6 +507,7 @@ def main():
     p.add_argument("--enhance-review", action="store_true", help="生成 9:16 竖屏战术复盘")
     p.add_argument("--audio-source", help="按原时间轴恢复现场音频的原始视频")
     p.add_argument("--name-suffix", default="", help="非覆盖模式的安全文件名后缀")
+    p.add_argument("--focus-pair", default="N0,N1", choices=["N0,N1", "F0,F1"], help="同队复盘焦点")
     args = p.parse_args()
 
     with open(args.rally_file, encoding="utf-8-sig") as f:
@@ -490,6 +518,7 @@ def main():
     if args.name_suffix and not __import__('re').fullmatch(r'_[0-9_]+', args.name_suffix):
         raise RuntimeError("无效的输出文件名后缀")
     enhanced = args.enhance_annotated or args.enhance_review
+    focus_pair = tuple(args.focus_pair.split(','))
     records = load_detection_records(args.detections) if enhanced else {}
     if enhanced and not records:
         raise RuntimeError("AI 标注剪辑缺少有效的逐帧分析数据")
@@ -498,10 +527,12 @@ def main():
 
     if args.mode == "clips":
         clip_clips(args.video_path, rallies, args.output_dir, fps, args.padding, records,
-                   args.enhance_annotated, args.enhance_review, args.audio_source, args.name_suffix)
+                   args.enhance_annotated, args.enhance_review, args.audio_source,
+                   args.name_suffix, focus_pair)
     elif args.mode == "highlights":
         clip_highlights(args.video_path, rallies, args.output_dir, fps, args.padding, records,
-                        args.enhance_annotated, args.enhance_review, args.audio_source, args.name_suffix)
+                        args.enhance_annotated, args.enhance_review, args.audio_source,
+                        args.name_suffix, focus_pair)
     elif args.mode == "timeline":
         clip_timeline(args.video_path, rallies, args.output_dir, fps)
 

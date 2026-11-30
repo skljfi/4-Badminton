@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Good-Badminton Web 前端"""
 
-import os, sys, json, time, subprocess, shutil, re, unicodedata, ast
+import os, sys, json, time, subprocess, shutil, re, unicodedata, ast, itertools
 from datetime import datetime
 from pathlib import Path
 from flask import Flask, request, jsonify, send_file
@@ -141,19 +141,45 @@ def _result_payload(video_path):
     except (OSError, ValueError, TypeError):
         pass
     focus_counts = {'N0': 0, 'N1': 0, 'F0': 0, 'F1': 0}
+    pair_both = {'N0,N1': 0, 'F0,F1': 0}
+    pair_both_frames = {'N0,N1': [], 'F0,F1': []}
+    detection_rows = 0
     try:
         with open(save_dir / 'detections.jsonl', encoding='utf-8') as handle:
             for line in handle:
                 record = json.loads(line)
+                detection_rows += 1
                 for slot in focus_counts:
                     if ((record.get('players', {}).get(slot) or {}).get('court')):
                         focus_counts[slot] += 1
+                players = record.get('players', {})
+                for key, pair in (('N0,N1', ('N0', 'N1')), ('F0,F1', ('F0', 'F1'))):
+                    if all((players.get(slot) or {}).get('court') for slot in pair):
+                        pair_both[key] += 1
+                        pair_both_frames[key].append(int(record.get('frame', 0)))
     except (OSError, ValueError, TypeError):
         pass
     present = [slot for slot in ('N0', 'N1', 'F0', 'F1') if focus_counts[slot]]
     active = list(('N0', 'N1', 'F0', 'F1')) if len(present) >= 3 else present
     focuses = [{'id': slot, 'label': f'焦点 {index}', 'samples': focus_counts[slot]}
                for index, slot in enumerate(active, 1)]
+    pair_quality = {}
+    for key, value in pair_both.items():
+        frame_set = set(pair_both_frames[key])
+        rally_quality = []
+        for rally in rallies:
+            start, end = int(rally['start_frame']), int(rally['end_frame'])
+            total = max(1, end - start + 1)
+            both = sum(frame in frame_set for frame in range(start, end + 1))
+            rally_quality.append({'id': int(rally['id']), 'coverage': round(both / total, 3)})
+        eligible_rallies = [item['id'] for item in rally_quality if item['coverage'] >= .30]
+        pair_quality[key] = {
+            'coverage': round(value / max(1, detection_rows), 3),
+            'eligible': bool(eligible_rallies),
+            'eligible_rallies': eligible_rallies,
+            'rallies': rally_quality,
+            'both_frames': value,
+        }
     original_corners = None
     try:
         with open(save_dir / 'court_annotations.txt', encoding='utf-8-sig') as handle:
@@ -174,6 +200,7 @@ def _result_payload(video_path):
         'fps': metadata.get('video', {}).get('fps', 30),
         'court': metadata.get('court', {}),
         'original_corners': original_corners,
+        'pair_quality': pair_quality,
     }
 
 
@@ -283,13 +310,14 @@ def api_manual_annotate():
     """保存手动标注的球场角点，并生成预览图"""
     data = request.get_json(silent=True) or {}
     video_name = data.get('video')
-    corners = data.get('corners')  # [[x1,y1], [x2,y2], [x3,y3], [x4,y4]]
+    points = data.get('points', data.get('corners'))
+    reference_corners = data.get('reference_corners')
 
     video_path = _video_path(video_name)
     if not video_path:
         return jsonify({'error': '所选视频已不存在，请刷新页面后重新选择'}), 404
-    if not corners or len(corners) != 4:
-        return jsonify({'error': '需要4个角点'}), 400
+    if not points or len(points) < 2 or len(points) > 4:
+        return jsonify({'error': '请标记2至4个可见角点'}), 400
 
     import cv2
     import numpy as np
@@ -316,19 +344,61 @@ def api_manual_annotate():
 
     # 计算 ROI
     try:
-        pts = np.asarray(corners, dtype=np.float32)
+        pts = np.asarray(points, dtype=np.float32)
     except (TypeError, ValueError):
         return jsonify({'error': '角点坐标格式错误'}), 400
-    if (pts.shape != (4, 2) or not np.isfinite(pts).all()
+    if (pts.shape != (len(points), 2) or not np.isfinite(pts).all()
             or (pts[:, 0] < 0).any() or (pts[:, 0] >= w).any()
             or (pts[:, 1] < 0).any() or (pts[:, 1] >= h).any()):
         return jsonify({'error': '角点必须位于模板图片范围内'}), 400
-    # Accept clicks in any order. Perspective courts still have two upper and
-    # two lower boundary points, so split by Y then order each pair by X.
-    by_y = sorted(pts.tolist(), key=lambda point: (point[1], point[0]))
-    top = sorted(by_y[:2], key=lambda point: point[0])
-    bottom = sorted(by_y[2:], key=lambda point: point[0])
-    corners = [top[0], top[1], bottom[1], bottom[0]]
+    inferred = len(points) < 4
+    if len(points) == 4:
+        # Accept four complete corners in arbitrary order.
+        by_y = sorted(pts.tolist(), key=lambda point: (point[1], point[0]))
+        top = sorted(by_y[:2], key=lambda point: point[0])
+        bottom = sorted(by_y[2:], key=lambda point: point[0])
+        corners = [top[0], top[1], bottom[1], bottom[0]]
+    else:
+        try:
+            reference = np.asarray(reference_corners, dtype=np.float32)
+        except (TypeError, ValueError):
+            reference = np.empty((0, 2), dtype=np.float32)
+        if reference.shape != (4, 2) or not np.isfinite(reference).all():
+            reference = np.asarray([
+                [w * .35, h * .44], [w * .66, h * .44],
+                [w * .81, h * .92], [w * .19, h * .92],
+            ], dtype=np.float32)
+        # Match visible clicks to the nearest unique corners in the suggested
+        # court, then transform the complete reference court.
+        norm = max(1.0, float(np.hypot(w, h)))
+        assignment = min(
+            itertools.permutations(range(4), len(points)),
+            key=lambda indices: sum(np.linalg.norm(pts[i] - reference[index]) / norm
+                                    for i, index in enumerate(indices)),
+        )
+        source = reference[list(assignment)]
+        if len(points) == 3:
+            matrix = cv2.getAffineTransform(source.astype(np.float32), pts.astype(np.float32))
+        else:
+            source_vector = source[1] - source[0]
+            target_vector = pts[1] - pts[0]
+            source_length = float(np.linalg.norm(source_vector))
+            target_length = float(np.linalg.norm(target_vector))
+            if source_length < 1 or target_length < 1:
+                return jsonify({'error': '两个标记点距离过近，无法补全球场'}), 400
+            scale = target_length / source_length
+            source_angle = np.arctan2(source_vector[1], source_vector[0])
+            target_angle = np.arctan2(target_vector[1], target_vector[0])
+            angle = target_angle - source_angle
+            cosine, sine = np.cos(angle) * scale, np.sin(angle) * scale
+            linear = np.asarray([[cosine, -sine], [sine, cosine]], dtype=np.float32)
+            translation = pts[0] - linear @ source[0]
+            matrix = np.column_stack([linear, translation])
+        homogeneous = np.column_stack([reference, np.ones(4, dtype=np.float32)])
+        completed = (matrix @ homogeneous.T).T
+        completed[:, 0] = np.clip(completed[:, 0], 0, w - 1)
+        completed[:, 1] = np.clip(completed[:, 1], 0, h - 1)
+        corners = completed.tolist()
     corners = [[int(round(x)), int(round(y))] for x, y in corners]
     pts = np.asarray(corners, dtype=np.float32)
     x_min, y_min = pts.min(axis=0)
@@ -382,6 +452,7 @@ def api_manual_annotate():
         'corners': corners,
         'roi': roi,
         'mid_height': mid_height,
+        'inferred': inferred,
         'preview_path': f'/api/output/{video_path.stem}/manual_court_preview.png',
     })
 
@@ -633,6 +704,33 @@ def api_clip():
     else:
         source_video = video_path
 
+    if clip_style == 'review':
+        pair_slots = tuple(focus_pair.split(','))
+        both_frame_numbers = set()
+        with open(detections_file, encoding='utf-8') as handle:
+            for line in handle:
+                if not line.strip():
+                    continue
+                record = json.loads(line)
+                players = record.get('players', {})
+                if all((players.get(slot) or {}).get('court') for slot in pair_slots):
+                    both_frame_numbers.add(int(record.get('frame', 0)))
+        eligible_rallies = []
+        rally_quality = []
+        for rally in rally_data.get('rallies', []):
+            start, end = int(rally['start_frame']), int(rally['end_frame'])
+            coverage = sum(frame in both_frame_numbers for frame in range(start, end + 1)) / max(1, end - start + 1)
+            rally_quality.append({'id': int(rally['id']), 'coverage': round(coverage, 3)})
+            if coverage >= .30:
+                eligible_rallies.append(int(rally['id']))
+        if not eligible_rallies:
+            other = 'F0,F1' if focus_pair == 'N0,N1' else 'N0,N1'
+            return jsonify({
+                'error': '所选同队没有达到质量要求的回合，无法生成可靠战术复盘',
+                'rally_quality': rally_quality,
+                'suggested_pair': other,
+            }), 400
+
     version_suffix = '' if overwrite else datetime.now().strftime('_%Y%m%d_%H%M%S_%f')[:-3]
 
     cmd = [
@@ -647,6 +745,8 @@ def api_clip():
     if clip_style in {'annotated', 'review'}:
         cmd.extend(['--detections', str(detections_file), '--audio-source', str(video_path)])
         cmd.append('--enhance-annotated' if clip_style == 'annotated' else '--enhance-review')
+    if clip_style == 'review':
+        cmd.extend(['--min-pair-coverage', '0.30'])
     if clip_style in {'annotated', 'review'}:
         cmd.extend(['--focus-pair', focus_pair])
 
@@ -677,6 +777,7 @@ def api_clip():
             'source': clip_style,
             'overwrite': overwrite,
             'pair': focus_pair,
+            'eligible_rallies': eligible_rallies if clip_style == 'review' else None,
             'padding': padding,
             'clips': [{
                 'name': c.name,

@@ -46,7 +46,7 @@
   .tactical-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
   .stance-badge{font-size:1.25rem;font-weight:800;padding:6px 12px;border-radius:8px;border:2px solid var(--ye);color:var(--ye)}
   .stance-badge.frontback{border-color:#a78bfa;color:#c4b5fd}.stance-badge.side{border-color:#f59e0b;color:#fbbf24}
-  .tactical-court{width:100%;height:250px;background:#07111f;border:1px solid var(--bor)}
+  .tactical-court{display:block;width:auto;height:300px;max-width:100%;aspect-ratio:6.1/13.4;margin:0 auto;background:#07111f;border:1px solid var(--bor)}
   .stance-bars{margin:10px 0}.stance-row{display:grid;grid-template-columns:70px 1fr 45px;gap:8px;align-items:center;font-size:.78rem;margin:5px 0}.stance-track{height:8px;background:#1e293b;border-radius:5px;overflow:hidden}.stance-fill{height:100%;transition:width .2s}.fill-front{background:#8b5cf6}.fill-side{background:#f59e0b}
   .metric-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.metric{background:#111b2e;border-radius:7px;padding:8px}.metric .ml{font-size:.68rem;color:var(--mu)}.metric .mv{font-size:1rem;font-weight:700;margin-top:2px}
   .tactical-selects{display:flex;gap:6px;flex-wrap:wrap}.compare-table{width:100%;border-collapse:collapse;margin-top:10px;font-size:.8rem}.compare-table th{color:var(--mu);font-weight:500}.compare-table th,.compare-table td{padding:7px 5px;border-bottom:1px solid #243147;text-align:right}.compare-table th:first-child,.compare-table td:first-child{text-align:left}.focus-a{color:#d9f542;font-weight:700}.focus-b{color:#22d3ee;font-weight:700}.summary-strip{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin-top:10px}.summary-item{background:#111b2e;border-radius:7px;padding:8px;text-align:center}.summary-item small{display:block;color:var(--mu);font-size:.65rem}.summary-item b{display:block;margin-top:3px}
@@ -188,7 +188,7 @@
           <div class="tactical-selects"><select id="team-pair" onchange="changeTacticalPair()"></select><select id="tactical-rally" onchange="jumpToSelectedRally()"></select></div>
           <div id="stance-badge" class="stance-badge">等待数据</div>
         </div>
-        <canvas id="tactical-court" class="tactical-court" width="300" height="420"></canvas>
+        <canvas id="tactical-court" class="tactical-court" width="244" height="536"></canvas>
         <div class="stance-bars">
           <div class="stance-row"><span>前后站</span><div class="stance-track"><div id="front-fill" class="stance-fill fill-front"></div></div><b id="front-pct">0%</b></div>
           <div class="stance-row"><span>左右站</span><div class="stance-track"><div id="side-fill" class="stance-fill fill-side"></div></div><b id="side-pct">0%</b></div>
@@ -229,7 +229,7 @@
 
 <script>
 // ── State ──
-var selVideo = null, clicks = [], annoImg = null, sx = 1, sy = 1;
+var selVideo = null, clicks = [], annoImg = null, sx = 1, sy = 1, annotationReference = [], inferredPending = false;
 var tacticalData = {records:[], snapshots:[], pairs:[], focusIds:[], fps:30, result:null};
 var tacticalAnimation = null;
 
@@ -362,6 +362,8 @@ function loadAnnoImage(initialCorners) {
     c.style.height = c.height+'px';
     clicks = (initialCorners || []).map(function(point){return [Math.round(point[0]),Math.round(point[1])];});
     orderClicks();
+    if(clicks.length===4)annotationReference=clicks.map(function(point){return point.slice();});
+    inferredPending=false;
     redrawAnno();
     updateSteps();
   };
@@ -400,7 +402,7 @@ ac.onclick = function(e){
 
 var dragIndex = -1, didDrag = false;
 ac.onmousedown = function(e){
-  if (clicks.length !== 4) return;
+  if (!clicks.length) return;
   var point = eventToNatural(e), best = 1e9;
   for (var i=0;i<clicks.length;i++) {
     var distance = Math.hypot(clicks[i][0]-point[0], clicks[i][1]-point[1]);
@@ -447,7 +449,7 @@ function redrawAnno() {
 }
 
 function updateSteps() {
-  var labels = ['1️⃣ 左上','2️⃣ 右上','3️⃣ 右下','4️⃣ 左下'];
+  var labels = ['1️⃣ 可见角点 1','2️⃣ 可见角点 2','3️⃣ 可见角点 3（可选）','4️⃣ 可见角点 4（可选）'];
   var h = '';
   for (var i = 0; i < 4; i++) {
     var done = i < clicks.length;
@@ -457,20 +459,21 @@ function updateSteps() {
     h += '<span style="color:'+color+';font-size:.8rem;'+(cur?'font-weight:bold;':'')+'">'+txt+'</span>';
   }
   document.getElementById('steps').innerHTML = h;
-  document.getElementById('btn-submit').disabled = clicks.length !== 4;
+  document.getElementById('btn-submit').disabled = clicks.length < 2;
 }
 
 function undoPoint() { clicks.pop(); redrawAnno(); updateSteps(); }
-function resetPoints() { clicks = []; redrawAnno(); updateSteps(); }
+function resetPoints() { clicks = []; inferredPending=false; redrawAnno(); updateSteps(); document.getElementById('court-instruction').textContent='请沿可见球场边界依次点击2至4个角点；无需闭合，系统会补全'; }
 
 function submitPoints() {
-  if (clicks.length !== 4) return;
+  if (clicks.length < 2) return;
   var btn = document.getElementById('btn-submit');
   btn.disabled = true; btn.textContent = '提交中...';
-  fetch('/api/manual-annotate', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({video:selVideo, corners:clicks})})
+  fetch('/api/manual-annotate', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({video:selVideo, points:clicks,reference_corners:annotationReference})})
   .then(function(r){return r.json()}).then(function(d){
     btn.textContent = '✅ 确认球场';
     if (d.ok) {
+      if(d.inferred){clicks=d.corners.map(function(point){return point.slice();});annotationReference=clicks.map(function(point){return point.slice();});inferredPending=true;redrawAnno();updateSteps();document.getElementById('court-instruction').textContent='已根据开放折线补全四角：请检查或拖动微调，然后再次点击确认';btn.disabled=false;return;}
       // 显示手动标注的预览图
       document.getElementById('court-ok').classList.remove('hidden');
       document.getElementById('court-fail').classList.add('hidden');
@@ -693,8 +696,11 @@ function doClip() {
   var mode = document.getElementById('clip-mode').value;
   var source = document.getElementById('clip-source').value;
   var overwrite = document.getElementById('clip-overwrite').checked;
+  var selectedPair=(tacticalData.pairs[Number(document.getElementById('team-pair').value)||0]||[]).join(',');
+  var quality=((tacticalData.result||{}).pair_quality||{})[selectedPair];
+  if(source==='review'&&quality&&!quality.eligible){stat.textContent='无法生成：所选同队共同可见率仅 '+Math.round(quality.coverage*100)+'%，请改选识别更完整的同队或使用其他风格';btn.disabled=false;btn.textContent='✂️ 生成回合剪辑';return;}
   fetch('/api/clip', {method:'POST', headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({video:selVideo, mode:mode, style:source, overwrite:overwrite,pair:(tacticalData.pairs[Number(document.getElementById('team-pair').value)||0]||[]).join(',')})})
+    body:JSON.stringify({video:selVideo, mode:mode, style:source, overwrite:overwrite,pair:selectedPair})})
   .then(function(r){return r.json()}).then(function(d){
     btn.textContent = '✂️ 生成回合剪辑';
     if (d.ok && d.clips) {

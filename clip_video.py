@@ -43,6 +43,7 @@ SLOT_COLORS = {
     'N0': (0, 245, 255), 'N1': (0, 165, 255),
     'F0': (255, 100, 210), 'F1': (210, 100, 255),
 }
+PAIR_COLORS = ((70, 245, 210), (255, 220, 40))
 FONT_PATHS = [
     Path(__file__).with_name('simhei.ttf'),
     Path('C:/Windows/Fonts/msyh.ttc'),
@@ -167,7 +168,8 @@ def draw_mini_court(frame, record, x, y, width, height, focus_pair=None):
         px = int(left + np.clip(float(point[0]) / 6.1, 0, 1) * (right - left))
         py = int(top + np.clip(float(point[1]) / 13.4, 0, 1) * (bottom - top))
         selected = not selected_slots or slot in selected_slots
-        color = SLOT_COLORS[slot] if selected else tuple(int(value * .35) for value in SLOT_COLORS[slot])
+        color = (PAIR_COLORS[selected_slots.index(slot)] if slot in selected_slots else
+                 (SLOT_COLORS[slot] if selected else tuple(int(value * .35) for value in SLOT_COLORS[slot])))
         cv2.circle(frame, (px, py), max(4, width // (28 if selected else 36)), color, -1, cv2.LINE_AA)
         label = ('A' if selected_slots.index(slot) == 0 else 'B') if slot in selected_slots else f'P{index + 1}'
         cv2.putText(frame, label, (px + 5, py - 5), cv2.FONT_HERSHEY_SIMPLEX,
@@ -219,6 +221,7 @@ def draw_enhanced_overlay(frame, record, rally_id, histories, distances, grids, 
             radius = max(2, int((2 + 3 * alpha) * max(.65, scale)))
             faded = tuple(int(component * (.35 + .65 * alpha)) for component in color)
             cv2.circle(frame, position, radius, faded, -1, cv2.LINE_AA)
+    draw_focus_markers(frame, record, focus_pair)
 
     focus_pair = tuple(focus_pair or ('N0', 'N1'))
     panel_w, panel_h = int(310 * max(.72, scale)), int(175 * max(.72, scale))
@@ -299,7 +302,7 @@ def enhance_annotated_clip(input_path, output_path, records, fps, absolute_start
                     '-movflags', '+faststart', str(output_path)], output_path)
 
 
-def draw_short_trajectories(frame, record, histories):
+def draw_short_trajectories(frame, record, histories, focus_pair=None):
     players = record.get('players', {})
     for slot in SLOTS:
         point = (players.get(slot) or {}).get('image')
@@ -308,13 +311,30 @@ def draw_short_trajectories(frame, record, histories):
         history = list(histories[slot])
         for index, position in enumerate(history):
             alpha = (index + 1) / max(1, len(history))
-            color = tuple(int(value * (.3 + .7 * alpha)) for value in SLOT_COLORS[slot])
+            base_color = PAIR_COLORS[list(focus_pair).index(slot)] if focus_pair and slot in focus_pair else SLOT_COLORS[slot]
+            color = tuple(int(value * (.3 + .7 * alpha)) for value in base_color)
             cv2.circle(frame, position, max(2, int(2 + alpha * 3)), color, -1, cv2.LINE_AA)
+
+
+def draw_focus_markers(frame, record, focus_pair):
+    players = record.get('players', {})
+    for index, slot in enumerate(focus_pair):
+        point = (players.get(slot) or {}).get('image')
+        if not point:
+            continue
+        x, y = int(point[0]), int(point[1])
+        marker_y = max(28, y - max(60, int(frame.shape[0] * .11)))
+        color = PAIR_COLORS[index]
+        cv2.circle(frame, (x, marker_y), 15, (5, 12, 20), -1, cv2.LINE_AA)
+        cv2.circle(frame, (x, marker_y), 15, color, 2, cv2.LINE_AA)
+        cv2.putText(frame, 'A' if index == 0 else 'B', (x - 6, marker_y + 6),
+                    cv2.FONT_HERSHEY_SIMPLEX, .52, color, 2, cv2.LINE_AA)
 
 
 def draw_review_frame(frame, record, rally_id, histories, distances, grids,
                       stance_history, progress, current_speed, max_speed, focus_pair):
-    draw_short_trajectories(frame, record, histories)
+    draw_short_trajectories(frame, record, histories, focus_pair)
+    draw_focus_markers(frame, record, focus_pair)
     canvas = np.zeros((1280, 720, 3), dtype=np.uint8)
     canvas[:] = (8, 12, 20)
     for y in range(1280):
@@ -396,6 +416,47 @@ def draw_review_frame(frame, record, rally_id, histories, distances, grids,
     return canvas
 
 
+def draw_review_idle_frame(frame, rally_id, focus_pair, status_text):
+    canvas = np.zeros((1280, 720, 3), dtype=np.uint8)
+    canvas[:] = (8, 12, 20)
+    for y in range(1280):
+        canvas[y, :, 0] = min(30, 8 + y // 90)
+    lime = (65, 245, 205)
+    cv2.rectangle(canvas, (18, 18), (24, 102), lime, -1, cv2.LINE_AA)
+    rounded_panel(canvas, (526, 62), (700, 110), radius=12, color=(12, 18, 29),
+                  alpha=.92, border=(95, 112, 138))
+    video = cv2.resize(frame, (720, 405), interpolation=cv2.INTER_AREA)
+    canvas[125:530, :] = video
+    cv2.line(canvas, (0, 530), (720, 530), lime, 2, cv2.LINE_AA)
+    cv2.rectangle(canvas, (0, 125), (719, 529), (65, 85, 108), 1, cv2.LINE_AA)
+    draw_mini_court(canvas, {'players': {}}, 18, 565, 168, 300, focus_pair)
+    rounded_panel(canvas, (202, 565), (702, 865), radius=14, color=(11, 17, 27), alpha=.9)
+    rounded_panel(canvas, (218, 674), (442, 785), radius=12, color=(14, 22, 35), alpha=.92)
+    rounded_panel(canvas, (454, 674), (686, 785), radius=12, color=(14, 22, 35), alpha=.92)
+    x0, y0, bar_w, bar_h = 22, 938, 676, 44
+    cv2.rectangle(canvas, (x0, y0), (x0 + bar_w, y0 + bar_h), (31, 42, 59), -1)
+    cv2.rectangle(canvas, (x0, y0), (x0 + bar_w, y0 + bar_h), (95, 112, 138), 1)
+    rounded_panel(canvas, (22, 1034), (698, 1122), radius=14, color=(10, 17, 27), alpha=.88)
+    first, second = (SLOTS.index(focus_pair[0]) + 1, SLOTS.index(focus_pair[1]) + 1)
+    draw_unicode_batch(canvas, [
+        ('羽毛球 AI 赛后复盘', (28, 18), 34, lime),
+        (f'第 {rally_id} 回合 · 战术复盘', (29, 72), 20, (220, 230, 240)),
+        (status_text, (548, 74), 18, (175, 190, 208)),
+        ('战术数据', (222, 578), 24, (255, 255, 255)),
+        (f'同队：焦点 {first} + 焦点 {second}', (222, 620), 18, SLOT_COLORS[focus_pair[0]]),
+        ('A  跑动 --', (238, 700), 18, (175, 190, 208)),
+        ('覆盖 --', (238, 738), 16, (140, 158, 180)),
+        ('B  跑动 --', (474, 700), 18, (175, 190, 208)),
+        ('覆盖 --', (474, 738), 16, (140, 158, 180)),
+        ('当前球速 --    最高 --', (222, 814), 17, (140, 158, 180)),
+        ('站位时间轴', (22, 890), 20, (220, 230, 240)),
+        ('等待有效比赛数据', (42, 1070), 19, (175, 190, 208)),
+        ('本地 AI 视觉估算 · 仅供训练复盘参考', (160, 1152), 17, (120, 142, 168)),
+        ('4-BADMINTON', (248, 1206), 28, lime),
+    ])
+    return canvas
+
+
 def enhance_review_clip(input_path, output_path, records, fps, absolute_start_frame,
                         rally_id, rally_start_frame, rally_end_frame, focus_pair=None):
     cap = cv2.VideoCapture(str(input_path))
@@ -423,14 +484,17 @@ def enhance_review_clip(input_path, output_path, records, fps, absolute_start_fr
                 break
             absolute_frame = absolute_start_frame + local_frame
             record = records.get(absolute_frame)
-            if rally_start_frame <= absolute_frame <= rally_end_frame and record is not None:
-                update_rally_metrics(record, previous, distances, grids)
-                last_record, last_record_frame = record, absolute_frame
+            pair_ready = bool(record and all((record.get('players', {}).get(slot) or {}).get('court')
+                                             for slot in focus_pair))
             while active_index < len(active_windows) and absolute_frame > active_windows[active_index][1]:
                 active_index += 1
-            play_active = (active_index < len(active_windows)
+            ball_active = (active_index < len(active_windows)
                            and active_windows[active_index][0] <= absolute_frame <= active_windows[active_index][1])
-            show = (play_active and last_record is not None
+            play_active = ball_active or pair_ready
+            if play_active and pair_ready and rally_start_frame <= absolute_frame <= rally_end_frame:
+                update_rally_metrics(record, previous, distances, grids)
+                last_record, last_record_frame = record, absolute_frame
+            show = (play_active and pair_ready and last_record is not None
                     and absolute_frame - last_record_frame <= 5)
             if show:
                 stance = team_stance(last_record, focus_pair[0], focus_pair[1])
@@ -453,13 +517,8 @@ def enhance_review_clip(input_path, output_path, records, fps, absolute_start_fr
                 canvas = draw_review_frame(frame, last_record, rally_id, histories, distances, grids,
                                            stance_history, progress, speed, max_speed, focus_pair)
             else:
-                canvas = np.zeros((1280, 720, 3), dtype=np.uint8)
-                video = cv2.resize(frame, (720, 405), interpolation=cv2.INTER_AREA)
-                canvas[125:530, :] = video
-                draw_unicode_batch(canvas, [
-                    ('羽毛球 AI 赛后复盘', (28, 18), 34, (65, 245, 205)),
-                    ('非比赛画面', (548, 74), 18, (120, 142, 168)),
-                ])
+                status = '同队数据不足' if play_active else '非比赛画面'
+                canvas = draw_review_idle_frame(frame, rally_id, focus_pair, status)
             writer.write(canvas)
             local_frame += 1
         cap.release()
@@ -596,6 +655,7 @@ def main():
     p.add_argument("--audio-source", help="按原时间轴恢复现场音频的原始视频")
     p.add_argument("--name-suffix", default="", help="非覆盖模式的安全文件名后缀")
     p.add_argument("--focus-pair", default="N0,N1", choices=["N0,N1", "F0,F1"], help="同队复盘焦点")
+    p.add_argument("--min-pair-coverage", type=float, default=0.0, help="竖屏复盘每回合同队共同可见率阈值")
     args = p.parse_args()
 
     with open(args.rally_file, encoding="utf-8-sig") as f:
@@ -610,6 +670,23 @@ def main():
     records = load_detection_records(args.detections) if enhanced else {}
     if enhanced and not records:
         raise RuntimeError("AI 标注剪辑缺少有效的逐帧分析数据")
+    if args.enhance_review and args.min_pair_coverage > 0:
+        filtered = []
+        for rally in rallies:
+            start, end = int(rally['start_frame']), int(rally['end_frame'])
+            both = 0
+            for frame in range(start, end + 1):
+                record = records.get(frame)
+                players = record.get('players', {}) if record else {}
+                both += int(all((players.get(slot) or {}).get('court') for slot in focus_pair))
+            coverage = both / max(1, end - start + 1)
+            if coverage >= args.min_pair_coverage:
+                filtered.append(rally)
+            else:
+                print(f"  Skip rally {rally['id']}: pair coverage {coverage:.1%}")
+        rallies = filtered
+        if not rallies:
+            raise RuntimeError("没有达到同队共同可见率要求的回合")
     print(f"视频: {args.video_path}")
     print(f"模式: {args.mode}, 回合数: {len(rallies)}, 帧率: {fps}")
 

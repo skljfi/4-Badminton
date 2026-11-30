@@ -64,14 +64,12 @@ class PlayerPoseVisualizer:
             if kp_arr.ndim != 2 or kp_arr.shape[0] < 17 or kp_arr.shape[1] < 2:
                 continue
 
-            lf = kp_arr[15]
-            rf = kp_arr[16]
-            if lf[0] <= 1 or lf[1] <= 1 or rf[0] <= 1 or rf[1] <= 1:
+            anchor = self._estimate_court_anchor(kp_arr)
+            if anchor is None:
                 continue
-
             mid_point = (
-                (float(lf[0] + x1) + float(rf[0] + x1)) / 2,
-                (float(lf[1] + y1) + float(rf[1] + y1)) / 2 + 10,
+                float(anchor[0] + x1),
+                float(anchor[1] + y1),
             )
             if not self._is_on_court(mid_point, active_court_mapper):
                 continue
@@ -96,6 +94,41 @@ class PlayerPoseVisualizer:
             self.current_pose_data = None
 
         return centroids, point_left_hands, point_right_hands
+
+    @staticmethod
+    def _estimate_court_anchor(keypoints):
+        """Estimate a player's floor point from a partially visible body."""
+        points = np.asarray(keypoints, dtype=float)
+
+        def valid(index):
+            return index < len(points) and points[index, 0] > 1 and points[index, 1] > 1
+
+        visible_count = sum(valid(index) for index in range(min(17, len(points))))
+        ankles = [points[index] for index in (15, 16) if valid(index)]
+        if len(ankles) == 2:
+            return np.mean(ankles, axis=0) + np.asarray([0.0, 10.0])
+        if len(ankles) == 1 and visible_count >= 5:
+            return ankles[0] + np.asarray([0.0, 10.0])
+
+        hips = [points[index] for index in (11, 12) if valid(index)]
+        knees = [points[index] for index in (13, 14) if valid(index)]
+        shoulders = [points[index] for index in (5, 6) if valid(index)]
+        if visible_count < 8 or not hips or not knees or not shoulders:
+            return None
+
+        # Extrapolate one lower-leg length below the visible knees. This is
+        # intentionally conservative and is accepted only if the resulting
+        # point still lies inside the calibrated court.
+        leg_lengths = []
+        for hip_index, knee_index in ((11, 13), (12, 14)):
+            if valid(hip_index) and valid(knee_index):
+                leg_lengths.append(float(np.linalg.norm(points[knee_index] - points[hip_index])))
+        visible = points[[index for index in range(min(17, len(points))) if valid(index)]]
+        body_height = float(visible[:, 1].max() - visible[:, 1].min()) if len(visible) else 0.0
+        extension = np.median(leg_lengths) if leg_lengths else body_height * .22
+        extension = max(8.0, min(float(extension), max(12.0, body_height * .35)))
+        return np.asarray([float(np.mean([point[0] for point in knees])),
+                           float(max(point[1] for point in knees) + extension + 6.0)])
 
     def _normalize_people(self, keypoints):
         if isinstance(keypoints, np.ndarray):

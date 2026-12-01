@@ -22,9 +22,12 @@ class YOLOPoseProcessor:
 
         print(f"Initializing YOLO pose model (model: {self.model_path}, device: {self.device})")
         self.model = YOLO(self.model_path)
+        self.last_boxes = None
 
     def process_frame(self, frame):
         result = self.model(frame, conf=self.conf, imgsz=self.imgsz, device=self.device, verbose=False)[0]
+        self.last_boxes = (result.boxes.xyxy.detach().cpu().numpy()
+                           if result.boxes is not None and result.boxes.xyxy is not None else None)
         if result.keypoints is None or result.keypoints.xy is None:
             return None, None
 

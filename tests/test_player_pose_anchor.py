@@ -32,6 +32,25 @@ class PlayerPoseAnchorTest(unittest.TestCase):
         points[13] = [20, 60]
         self.assertIsNone(PlayerPoseVisualizer._estimate_court_anchor(points))
 
+    def test_uses_detection_box_for_edge_cropped_player(self):
+        points = np.zeros((1, 17, 2), dtype=float)
+        for index, point in {5: [20, 20], 6: [40, 20], 7: [18, 35],
+                             8: [42, 35], 11: [24, 55], 12: [36, 55]}.items():
+            points[0, index] = point
+
+        class FakeProcessor:
+            last_boxes = np.asarray([[10, 10, 50, 100]], dtype=float)
+
+            def process_frame(self, _frame):
+                return points, None
+
+        visualizer = PlayerPoseVisualizer(rtmpose_processor=FakeProcessor())
+        centroids, _left, _right = visualizer.detect_players(
+            np.zeros((100, 80, 3), dtype=np.uint8), 0, 0)
+        self.assertEqual(len(centroids), 1)
+        self.assertAlmostEqual(centroids[0][0], 30)
+        self.assertAlmostEqual(centroids[0][1], 99)
+
 
 if __name__ == '__main__':
     unittest.main()

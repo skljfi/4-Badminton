@@ -61,12 +61,22 @@ class PlayerPoseVisualizer:
         filtered_people = []
         active_court_mapper = court_mapper or self.court_mapper
 
-        for kp in persons:
+        pose_boxes = getattr(self.rtmpose_processor, 'last_boxes', None)
+        for person_index, kp in enumerate(persons):
             kp_arr = np.asarray(kp)
             if kp_arr.ndim != 2 or kp_arr.shape[0] < 17 or kp_arr.shape[1] < 2:
                 continue
 
             anchor = self._estimate_court_anchor(kp_arr)
+            if anchor is None and pose_boxes is not None and person_index < len(pose_boxes):
+                visible_count = sum(kp_arr[index, 0] > 1 and kp_arr[index, 1] > 1
+                                    for index in range(min(17, len(kp_arr))))
+                box = np.asarray(pose_boxes[person_index], dtype=float)
+                if visible_count >= 6 and box.shape[0] >= 4 and box[2] - box[0] >= 10 and box[3] - box[1] >= 25:
+                    # For a player cropped by the image edge, the pose may not
+                    # contain knees/ankles. The detector box bottom is a useful
+                    # conservative floor proxy and is still court-filtered.
+                    anchor = np.asarray([(box[0] + box[2]) / 2, min(float(box[3]), roi.shape[0] - 1)])
             if anchor is None:
                 continue
             mid_point = (

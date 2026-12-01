@@ -357,6 +357,7 @@ def main():
     else:
         from badminton_analysis.visualization.player_positions_zh import analyze_player_positions
     analyze_player_positions(str(merged), str(output / "position_visualizations"), fps=metadata["video"]["fps"])
+    (output / 'analysis_stale.json').unlink(missing_ok=True)
     write_status(output, "done", 100, "混合分析完成")
 
 

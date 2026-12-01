@@ -31,6 +31,7 @@ class PlayerTracker:
         self.match_stats = {slot: self._empty_stats() for slot in self.SLOT_NAMES}
         self.rally_stats = {slot: self._empty_stats() for slot in self.SLOT_NAMES}
         self.current_speed = {slot: 0 for slot in self.SLOT_NAMES}
+        self.appearance = {slot: None for slot in self.SLOT_NAMES}
 
         # A high percentile tolerates occasional missed detections. We only
         # upgrade to doubles after both halves repeatedly contain two players.
@@ -153,7 +154,23 @@ class PlayerTracker:
             return tuple(predicted.tolist())
         return self.last_positions[slot]
 
-    def _assign_region(self, region, candidates):
+    def _appearance_distance(self, slot, point, appearance_features):
+        current = appearance_features.get(point[1]) if appearance_features else None
+        reference = self.appearance.get(slot)
+        if current is None or reference is None:
+            return 0.0
+        current, reference = np.asarray(current, dtype=float), np.asarray(reference, dtype=float)
+        hue = min(abs(current[0] - reference[0]), 180 - abs(current[0] - reference[0])) / 90.0
+        saturation = abs(current[1] - reference[1]) / 255.0
+        value = abs(current[2] - reference[2]) / 255.0
+        return float(hue * 1.5 + saturation + value * .35)
+
+    def _assignment_cost(self, slot, point, appearance_features):
+        previous = self._predicted_position(slot)
+        position_cost = self._tracking_distance(point, previous) if previous is not None else 0.0
+        return position_cost + self._appearance_distance(slot, point, appearance_features) * 3.0
+
+    def _assign_region(self, region, candidates, appearance_features=None):
         slots = self._active_slots(region)
         candidates = list(candidates)
         if not candidates or not slots:
@@ -169,13 +186,13 @@ class PlayerTracker:
 
         if len(slots) == 1:
             previous = self._predicted_position(slots[0])
-            selected = min(candidates, key=lambda point: self._tracking_distance(point, previous)) if previous else candidates[0]
+            selected = min(candidates, key=lambda point: self._assignment_cost(slots[0], point, appearance_features)) if previous else candidates[0]
             return {slots[0]: selected}
 
         if len(candidates) == 1:
             previous_slots = [slot for slot in slots if self.last_positions[slot] is not None]
             if previous_slots:
-                slot = min(previous_slots, key=lambda item: self._tracking_distance(candidates[0], self._predicted_position(item)))
+                slot = min(previous_slots, key=lambda item: self._assignment_cost(item, candidates[0], appearance_features))
             else:
                 slot = slots[0]
             return {slot: candidates[0]}
@@ -185,8 +202,10 @@ class PlayerTracker:
         left_previous = self._predicted_position(left_slot)
         right_previous = self._predicted_position(right_slot)
         if left_previous is not None and right_previous is not None:
-            direct = self._tracking_distance(first, left_previous) + self._tracking_distance(second, right_previous)
-            crossed = self._tracking_distance(first, right_previous) + self._tracking_distance(second, left_previous)
+            direct = (self._assignment_cost(left_slot, first, appearance_features)
+                      + self._assignment_cost(right_slot, second, appearance_features))
+            crossed = (self._assignment_cost(right_slot, first, appearance_features)
+                       + self._assignment_cost(left_slot, second, appearance_features))
             if crossed < direct:
                 return {left_slot: second, right_slot: first}
         return {left_slot: first, right_slot: second}
@@ -210,21 +229,35 @@ class PlayerTracker:
         }
         self.detection_writer.write(record)
 
-    def update(self, frame_index, centroids, ball_image_position, left_hand_positions, right_hand_positions, detect_frame_count):
+    def update(self, frame_index, centroids, ball_image_position, left_hand_positions,
+               right_hand_positions, detect_frame_count, appearance_features=None):
         players_record = self._initialize_player_record()
         upper, lower = [], []
         for point in centroids:
             court_position = self.court_mapper.image_to_court(point)
             if court_position is not None and len(court_position) >= 2:
-                region = upper if float(court_position[1]) < 6.7 else lower
+                raw_region = "upper" if float(court_position[1]) < 6.7 else "lower"
             else:
-                region = upper if point[1] < self.threshold else lower
-            region.append(point)
+                raw_region = "upper" if point[1] < self.threshold else "lower"
+            # Preserve team side when a tracked player briefly crosses the
+            # projected net because of foot-point jitter or partial occlusion.
+            tracked = [(slot, self._predicted_position(slot)) for slot in self.SLOT_NAMES
+                       if self._predicted_position(slot) is not None]
+            if tracked:
+                nearest_slot, nearest_point = min(
+                    tracked, key=lambda item: self._distance(point, item[1]))
+                pixel_distance = self._distance(point, nearest_point)
+                nearest_region = "upper" if nearest_slot.startswith('N') else "lower"
+                near_net = (court_position is not None and len(court_position) >= 2
+                            and abs(float(court_position[1]) - 6.7) <= .45)
+                if near_net and pixel_distance <= 220:
+                    raw_region = nearest_region
+            (upper if raw_region == "upper" else lower).append(point)
         self._observe_player_count(len(upper), len(lower))
 
         assignments = {}
-        assignments.update(self._assign_region("upper", upper))
-        assignments.update(self._assign_region("lower", lower))
+        assignments.update(self._assign_region("upper", upper, appearance_features))
+        assignments.update(self._assign_region("lower", lower, appearance_features))
         self.players = {slot: None for slot in self.SLOT_NAMES}
 
         for slot, centroid in assignments.items():
@@ -232,6 +265,11 @@ class PlayerTracker:
                 left_hand = left_hand_positions.get(centroid[1])
                 right_hand = right_hand_positions.get(centroid[1])
                 self._update_player_position(slot, centroid, left_hand, right_hand, players_record)
+                feature = appearance_features.get(centroid[1]) if appearance_features else None
+                if feature is not None:
+                    previous_feature = self.appearance.get(slot)
+                    self.appearance[slot] = (np.asarray(feature, dtype=float) if previous_feature is None
+                                             else np.asarray(previous_feature) * .85 + np.asarray(feature) * .15)
                 self.match_stats[slot]["total_frames"] += 1
                 self.rally_stats[slot]["total_frames"] += 1
             except Exception as exc:
@@ -245,6 +283,15 @@ class PlayerTracker:
         self.last_positions[slot] = centroid
         self.history[slot].append(centroid)
         court_position = self.court_mapper.image_to_court(centroid)
+        if court_position is not None and len(court_position) >= 2:
+            court_position = np.asarray(court_position, dtype=float)
+            # A player cannot cross the net. Clamp only tiny projection noise
+            # inside the net dead-zone; larger crossings are prevented during
+            # regional assignment.
+            if slot.startswith("N") and 6.7 < court_position[1] <= 7.15:
+                court_position[1] = 6.69
+            elif slot.startswith("F") and 6.25 <= court_position[1] < 6.7:
+                court_position[1] = 6.71
         self.court_history[slot].append(court_position)
 
         player_record = players_record[slot]

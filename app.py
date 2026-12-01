@@ -132,6 +132,7 @@ def _result_payload(video_path):
             rally_count = len(rallies)
     except (OSError, ValueError, TypeError):
         pass
+    analysis_stale = (save_dir / 'analysis_stale.json').exists()
     metadata = {}
     match_format = {}
     try:
@@ -141,8 +142,9 @@ def _result_payload(video_path):
     except (OSError, ValueError, TypeError):
         pass
     focus_counts = {'N0': 0, 'N1': 0, 'F0': 0, 'F1': 0}
-    pair_both = {'N0,N1': 0, 'F0,F1': 0}
-    pair_both_frames = {'N0,N1': [], 'F0,F1': []}
+    pair_keys = [','.join(pair) for pair in itertools.combinations(('N0', 'N1', 'F0', 'F1'), 2)]
+    pair_both = {key: 0 for key in pair_keys}
+    pair_both_frames = {key: [] for key in pair_keys}
     detection_rows = 0
     try:
         with open(save_dir / 'detections.jsonl', encoding='utf-8') as handle:
@@ -153,7 +155,8 @@ def _result_payload(video_path):
                     if ((record.get('players', {}).get(slot) or {}).get('court')):
                         focus_counts[slot] += 1
                 players = record.get('players', {})
-                for key, pair in (('N0,N1', ('N0', 'N1')), ('F0,F1', ('F0', 'F1'))):
+                for key in pair_keys:
+                    pair = tuple(key.split(','))
                     if all((players.get(slot) or {}).get('court') for slot in pair):
                         pair_both[key] += 1
                         pair_both_frames[key].append(int(record.get('frame', 0)))
@@ -186,6 +189,13 @@ def _result_payload(video_path):
             original_corners = ast.literal_eval(handle.readline().split('=', 1)[1])
     except (OSError, ValueError, SyntaxError, IndexError):
         pass
+    team_layout = '12-34'
+    try:
+        layout_data = json.loads((save_dir / 'team_layout.json').read_text(encoding='utf-8'))
+        if layout_data.get('layout') in {'12-34', '13-24', '14-23'}:
+            team_layout = layout_data['layout']
+    except (OSError, ValueError, TypeError):
+        pass
     return {
         'video_name': stem,
         'output_video': f'/api/output/{stem}/detect_{stem}.mp4',
@@ -201,6 +211,8 @@ def _result_payload(video_path):
         'court': metadata.get('court', {}),
         'original_corners': original_corners,
         'pair_quality': pair_quality,
+        'team_layout': team_layout,
+        'analysis_stale': analysis_stale,
     }
 
 
@@ -243,6 +255,28 @@ def api_results(video_name):
     if not result:
         return jsonify({'error': '分析结果不存在'}), 404
     return jsonify(result)
+
+
+@app.route('/api/team-layout', methods=['POST'])
+def api_team_layout():
+    data = request.get_json(silent=True) or {}
+    video_path = _video_path(data.get('video'))
+    if not video_path:
+        return jsonify({'error': '视频不存在'}), 404
+    layout = data.get('layout')
+    layouts = {
+        '12-34': [['N0', 'N1'], ['F0', 'F1']],
+        '13-24': [['N0', 'F0'], ['N1', 'F1']],
+        '14-23': [['N0', 'F1'], ['N1', 'F0']],
+    }
+    if layout not in layouts:
+        return jsonify({'error': '无效的分队组合'}), 400
+    save_dir = OUTPUTS / video_path.stem
+    save_dir.mkdir(exist_ok=True)
+    (save_dir / 'team_layout.json').write_text(
+        json.dumps({'layout': layout, 'pairs': layouts[layout]}, ensure_ascii=False, indent=2),
+        encoding='utf-8')
+    return jsonify({'ok': True, 'layout': layout, 'pairs': layouts[layout]})
 
 
 @app.route('/api/upload', methods=['POST'])
@@ -418,6 +452,10 @@ def api_manual_annotate():
         f.write(f"corners={corners}\n")
         f.write(f"roi_corners={roi}\n")
         f.write(f"mid_height={mid_height}\n")
+    reanalysis_required = (save_dir / 'detections.jsonl').exists()
+    if reanalysis_required:
+        (save_dir / 'analysis_stale.json').write_text(
+            json.dumps({'reason': 'court_annotations_changed', 'time': time.time()}), encoding='utf-8')
 
     # 生成带手动标注的预览图
     preview_img = img.copy()
@@ -453,6 +491,7 @@ def api_manual_annotate():
         'roi': roi,
         'mid_height': mid_height,
         'inferred': inferred,
+        'reanalysis_required': reanalysis_required,
         'preview_path': f'/api/output/{video_path.stem}/manual_court_preview.png',
     })
 
@@ -658,7 +697,8 @@ def api_clip():
         return jsonify({'error': '不支持的剪辑模式'}), 400
     if clip_style not in {'original', 'annotated', 'review'}:
         return jsonify({'error': '不支持的导出风格'}), 400
-    if focus_pair not in {'N0,N1', 'F0,F1'}:
+    valid_pairs = {','.join(pair) for pair in itertools.combinations(('N0', 'N1', 'F0', 'F1'), 2)}
+    if focus_pair not in valid_pairs:
         return jsonify({'error': '只能选择同队焦点组合'}), 400
     try:
         padding = max(0.0, min(10.0, float(data.get('padding', 1.5))))
@@ -724,11 +764,9 @@ def api_clip():
             if coverage >= .30:
                 eligible_rallies.append(int(rally['id']))
         if not eligible_rallies:
-            other = 'F0,F1' if focus_pair == 'N0,N1' else 'N0,N1'
             return jsonify({
                 'error': '所选同队没有达到质量要求的回合，无法生成可靠战术复盘',
                 'rally_quality': rally_quality,
-                'suggested_pair': other,
             }), 400
 
     version_suffix = '' if overwrite else datetime.now().strftime('_%Y%m%d_%H%M%S_%f')[:-3]

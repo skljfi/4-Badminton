@@ -389,7 +389,8 @@ class BadmintonAnalysisSystem:
 
         if self.player_tracker is not None:
             self.player_tracker.update(frame_count, centroids, ball_position,
-                                       point_left_hands, point_right_hands, detect_frame_count)
+                                       point_left_hands, point_right_hands, detect_frame_count,
+                                       appearance_features=self.player_pose_visualizer.appearance_features)
         else:
             self.detection_writer.write({
                 "schema_version": "1.1",

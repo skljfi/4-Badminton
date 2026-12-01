@@ -654,7 +654,9 @@ def main():
     p.add_argument("--enhance-review", action="store_true", help="生成 9:16 竖屏战术复盘")
     p.add_argument("--audio-source", help="按原时间轴恢复现场音频的原始视频")
     p.add_argument("--name-suffix", default="", help="非覆盖模式的安全文件名后缀")
-    p.add_argument("--focus-pair", default="N0,N1", choices=["N0,N1", "F0,F1"], help="同队复盘焦点")
+    p.add_argument("--focus-pair", default="N0,N1",
+                   choices=["N0,N1", "N0,F0", "N0,F1", "N1,F0", "N1,F1", "F0,F1"],
+                   help="同队复盘焦点")
     p.add_argument("--min-pair-coverage", type=float, default=0.0, help="竖屏复盘每回合同队共同可见率阈值")
     args = p.parse_args()
 

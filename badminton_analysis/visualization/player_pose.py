@@ -22,6 +22,7 @@ class PlayerPoseVisualizer:
         self.show_player_trajectories = show_player_trajectories
         self.show_performance_stats = show_performance_stats
         self.current_pose_data = None
+        self.appearance_features = {}
         self.court_mapper = None
         self.court_filter_margin = court_filter_margin
 
@@ -44,6 +45,7 @@ class PlayerPoseVisualizer:
         centroids = []
         point_left_hands = {}
         point_right_hands = {}
+        self.appearance_features = {}
 
         t0 = time.time()
         keypoints_all, _confidence_scores = self.rtmpose_processor.process_frame(roi)
@@ -76,6 +78,21 @@ class PlayerPoseVisualizer:
 
             filtered_people.append(kp_arr)
             centroids.append(mid_point)
+            torso_indices = [index for index in (5, 6, 11, 12)
+                             if kp_arr[index, 0] > 1 and kp_arr[index, 1] > 1]
+            if len(torso_indices) >= 3:
+                torso = kp_arr[torso_indices]
+                tx1, ty1 = np.floor(torso.min(axis=0)).astype(int)
+                tx2, ty2 = np.ceil(torso.max(axis=0)).astype(int)
+                pad_x = max(2, int((tx2 - tx1) * .12))
+                pad_y = max(2, int((ty2 - ty1) * .08))
+                tx1, ty1 = max(0, tx1 - pad_x), max(0, ty1 - pad_y)
+                tx2, ty2 = min(roi.shape[1], tx2 + pad_x + 1), min(roi.shape[0], ty2 + pad_y + 1)
+                crop = roi[ty1:ty2, tx1:tx2]
+                if crop.size:
+                    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+                    self.appearance_features[mid_point[1]] = np.median(
+                        hsv.reshape(-1, 3), axis=0).astype(float)
 
             lh = kp_arr[9]
             rh = kp_arr[10]

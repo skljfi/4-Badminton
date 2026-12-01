@@ -1,5 +1,7 @@
 import unittest
 
+import numpy as np
+
 from badminton_analysis.tracking.player import PlayerTracker
 
 
@@ -74,6 +76,31 @@ class PlayerTrackerTest(unittest.TestCase):
     def test_focus_labels_do_not_change_after_doubles_upgrade(self):
         tracker, _writer = self.make_tracker()
         self.assertEqual(tracker.get_focus_label("F0"), "P3")
+
+    def test_appearance_keeps_identity_when_partners_cross(self):
+        tracker, _writer = self.make_tracker()
+        tracker.game_type = "doubles"
+        tracker.last_positions["N0"] = (25, 25)
+        tracker.last_positions["N1"] = (75, 30)
+        tracker.history["N0"].append((25, 25))
+        tracker.history["N1"].append((75, 30))
+        tracker.appearance["N0"] = np.asarray([0, 220, 140], dtype=float)
+        tracker.appearance["N1"] = np.asarray([60, 220, 140], dtype=float)
+        appearances = {25: [0, 220, 140], 30: [60, 220, 140],
+                       70: [100, 180, 120], 75: [130, 180, 120]}
+        assignments = tracker._assign_region("upper", [(70, 25), (30, 30)], appearances)
+        self.assertEqual(assignments["N0"], (70, 25))
+        self.assertEqual(assignments["N1"], (30, 30))
+
+    def test_net_jitter_does_not_move_player_to_other_team(self):
+        tracker, writer = self.make_tracker()
+        tracker.game_type = "doubles"
+        tracker.last_positions["N0"] = (50, 49)
+        tracker.history["N0"].append((50, 49))
+        tracker.update(1, [(50, 52)], [0, 0], {}, {}, 1)
+        self.assertEqual(tracker.players["N0"], (50, 52))
+        self.assertIsNone(tracker.players["F0"])
+        self.assertLess(writer.records[-1]["players"]["N0"]["court"][1], 6.7)
         for frame in range(1, 13):
             self.update(tracker, frame, [(25, 25), (70, 30), (30, 70), (75, 75)])
         self.assertEqual(tracker.get_match_format()["type"], "doubles")

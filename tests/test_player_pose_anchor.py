@@ -51,6 +51,16 @@ class PlayerPoseAnchorTest(unittest.TestCase):
         self.assertAlmostEqual(centroids[0][0], 30)
         self.assertAlmostEqual(centroids[0][1], 99)
 
+    def test_reid_descriptor_separates_clothing_colors(self):
+        red = np.zeros((40, 20, 3), dtype=np.uint8)
+        red[:] = (0, 0, 220)
+        blue = np.zeros((40, 20, 3), dtype=np.uint8)
+        blue[:] = (220, 0, 0)
+        red_descriptor = PlayerPoseVisualizer._appearance_descriptor(red)
+        blue_descriptor = PlayerPoseVisualizer._appearance_descriptor(blue)
+        self.assertEqual(red_descriptor.shape, (128,))
+        self.assertLess(float(np.dot(red_descriptor, blue_descriptor)), 0.2)
+
 
 if __name__ == '__main__':
     unittest.main()

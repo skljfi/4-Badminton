@@ -12,7 +12,7 @@ def load_runtime_dependencies():
     """Load heavy runtime dependencies after argparse has handled --help."""
     global cv2, np, YOLO, CourtMapper, annotate_court, compute_expanded_roi, PlayerTracker
     global CourtTrajectoryVisualizer, ShuttlecockTracker
-    global PlayerPoseVisualizer, StatsVisualizer, RTMPoseProcessor, YOLOPoseProcessor, vap
+    global PlayerPoseVisualizer, StatsVisualizer, RTMPoseProcessor, YOLOPoseProcessor, TopDownPoseProcessor, vap
     global JsonlDetectionWriter, write_json, SCHEMA_VERSION, read_image
 
     project_root = Path(__file__).resolve().parents[1]
@@ -35,6 +35,7 @@ def load_runtime_dependencies():
         from .visualization.stats import StatsVisualizer as _StatsVisualizer
         from .detection.rtmpose import RTMPoseProcessor as _RTMPoseProcessor
         from .detection.yolo_pose import YOLOPoseProcessor as _YOLOPoseProcessor
+        from .detection.topdown_pose import TopDownPoseProcessor as _TopDownPoseProcessor
         from .media import video_audio as _vap
         from .data.writer import JsonlDetectionWriter as _JsonlDetectionWriter
         from .data.writer import write_json as _write_json
@@ -59,6 +60,7 @@ def load_runtime_dependencies():
     StatsVisualizer = _StatsVisualizer
     RTMPoseProcessor = _RTMPoseProcessor
     YOLOPoseProcessor = _YOLOPoseProcessor
+    TopDownPoseProcessor = _TopDownPoseProcessor
     vap = _vap
     JsonlDetectionWriter = _JsonlDetectionWriter
     write_json = _write_json
@@ -76,7 +78,9 @@ class BadmintonAnalysisSystem:
                  yolo_pose_model='yolo11n-pose.pt', show_pose_roi=True,
                   analysis_mode='full', detections_filename='detections.jsonl',
                   write_video=True, court_match_threshold=0.75, court_filter_margin=0.75,
-                  pose_confidence=0.25, pose_imgsz=640, pose_tracking=False):
+                   pose_confidence=0.25, pose_imgsz=640, pose_tracking=False,
+                   person_detector_model='weights/yolo11m.pt', topdown_pose_imgsz=640,
+                   topdown_max_candidates=12):
         self.video_path = video_path
         self.show_display = show_display
         self.language = language
@@ -94,6 +98,9 @@ class BadmintonAnalysisSystem:
         self.pose_confidence = max(0.01, min(1.0, float(pose_confidence)))
         self.pose_imgsz = max(320, int(pose_imgsz))
         self.pose_tracking = bool(pose_tracking)
+        self.person_detector_model = person_detector_model
+        self.topdown_pose_imgsz = max(320, int(topdown_pose_imgsz))
+        self.topdown_max_candidates = max(4, int(topdown_max_candidates))
 
 
         self.show_skeletons = show_skeletons
@@ -118,7 +125,17 @@ class BadmintonAnalysisSystem:
         
         self.rtmpose_processor = None
         if self.analysis_mode != 'shuttle':
-            if self.pose_family == 'yolo-pose':
+            if self.pose_family == 'yolo-topdown':
+                self.rtmpose_processor = TopDownPoseProcessor(
+                    detector_path=self.person_detector_model,
+                    pose_path=self.yolo_pose_model,
+                    detector_conf=getattr(self, 'pose_confidence', 0.12),
+                    detector_imgsz=getattr(self, 'pose_imgsz', 1280),
+                    pose_imgsz=self.topdown_pose_imgsz,
+                    max_candidates=self.topdown_max_candidates,
+                    use_tracking=True,
+                )
+            elif self.pose_family == 'yolo-pose':
                 self.rtmpose_processor = YOLOPoseProcessor(
                     model_path=self.yolo_pose_model,
                     conf=getattr(self, 'pose_confidence', 0.25),
@@ -296,6 +313,9 @@ class BadmintonAnalysisSystem:
             },
             "models": {
                 "shuttlecock": self.ball_model_path,
+                "pose_family": self.pose_family,
+                "pose": self.yolo_pose_model if self.pose_family.startswith('yolo') else self.pose_mode,
+                "person_detector": self.person_detector_model if self.pose_family == 'yolo-topdown' else None,
             },
             "analysis_mode": self.analysis_mode,
             "court_match_threshold": self.court_match_threshold,

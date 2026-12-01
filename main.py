@@ -11,9 +11,12 @@ def main():
     parser.add_argument('--template-path', default='templates/demo1.png', type=str, help='球场模板图像路径；不提供时会弹出文件选择框')
     parser.add_argument('--output-dir', default=None, type=str, help='输出目录，默认 outputs/<视频文件名>')
     parser.add_argument('--ball-model', default='weights/yolo11s-ball.pt', type=str, help='YOLO 羽毛球检测模型路径')
-    parser.add_argument('--pose-family', default='yolo-pose', choices=['rtmpose', 'rtmo', 'yolo-pose'], help='姿态模型族')
+    parser.add_argument('--pose-family', default='yolo-pose', choices=['rtmpose', 'rtmo', 'yolo-pose', 'yolo-topdown'], help='姿态模型族')
     parser.add_argument('--pose-mode', default='balanced', choices=['lightweight', 'balanced', 'performance'], help='RTMPose / RTMO 模型档位')
     parser.add_argument('--yolo-pose-model', default='weights/yolo11n-pose.pt', type=str, help='YOLO pose 模型路径或模型名')
+    parser.add_argument('--person-detector-model', default='weights/yolo11m.pt', type=str, help='Top-down人物检测模型路径或模型名')
+    parser.add_argument('--topdown-pose-imgsz', type=int, default=640, help='Top-down单人框姿态输入尺寸')
+    parser.add_argument('--topdown-max-candidates', type=int, default=12, help='每帧最多运行姿态估计的人物候选数')
     parser.add_argument('--pose-roi', choices=['true', 'false'], default='true', help='是否显示姿态检测 ROI 框，默认 true')
     parser.add_argument('--display', choices=['true', 'false'], default='true', help='是否显示视频窗口，默认 true')
     parser.add_argument('--skeletons', choices=['true', 'false'], default='true', help='是否显示人体骨架，默认 true')
@@ -72,6 +75,9 @@ def main():
         pose_confidence=args.pose_confidence,
         pose_imgsz=args.pose_imgsz,
         pose_tracking=args.pose_tracking == 'true',
+        person_detector_model=args.person_detector_model,
+        topdown_pose_imgsz=args.topdown_pose_imgsz,
+        topdown_max_candidates=args.topdown_max_candidates,
     )
 
     system.keep_audio = args.audio == 'true'

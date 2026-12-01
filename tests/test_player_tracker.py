@@ -92,6 +92,16 @@ class PlayerTrackerTest(unittest.TestCase):
         self.assertEqual(assignments["N0"], (70, 25))
         self.assertEqual(assignments["N1"], (30, 30))
 
+    def test_history_selects_real_players_before_sideline_candidate(self):
+        tracker, _writer = self.make_tracker()
+        tracker.game_type = "doubles"
+        tracker.last_positions["N0"] = (90, 25)
+        tracker.last_positions["N1"] = (70, 30)
+        assignments = tracker._assign_region(
+            "upper", [(20, 40), (91, 25), (69, 30)], appearance_features={})
+        self.assertEqual(assignments["N0"], (91, 25))
+        self.assertEqual(assignments["N1"], (69, 30))
+
     def test_net_jitter_does_not_move_player_to_other_team(self):
         tracker, writer = self.make_tracker()
         tracker.game_type = "doubles"
@@ -124,6 +134,15 @@ class PlayerTrackerTest(unittest.TestCase):
         self.assertIsNotNone(writer.records[-1]["players"]["N0"]["court"])
         for frame in range(4, 4 + max(3, int(tracker.fps * .35))):
             tracker.update(frame, [], [0, 0], {}, {}, frame, track_ids={})
+        self.assertIsNone(writer.records[-1]["players"]["N0"]["court"])
+
+    def test_long_static_track_is_filtered_as_off_court_person(self):
+        tracker, writer = self.make_tracker()
+        tracker.game_type = "doubles"
+        total = int(tracker.fps * 2) + max(3, int(tracker.fps * .35)) + 2
+        for frame in range(1, total + 1):
+            tracker.update(frame, [(40, 25)], [0, 0], {}, {}, frame,
+                           track_ids={25: 999})
         self.assertIsNone(writer.records[-1]["players"]["N0"]["court"])
         for frame in range(1, 13):
             self.update(tracker, frame, [(25, 25), (70, 30), (30, 70), (75, 75)])

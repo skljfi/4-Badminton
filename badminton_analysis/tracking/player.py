@@ -1,4 +1,5 @@
 from collections import deque
+from itertools import permutations
 
 import numpy as np
 
@@ -35,6 +36,7 @@ class PlayerTracker:
         self.track_id_to_slot = {}
         self.slot_track_id = {slot: None for slot in self.SLOT_NAMES}
         self.missing_frames = {slot: 0 for slot in self.SLOT_NAMES}
+        self.track_motion = {}
 
         # A high percentile tolerates occasional missed detections. We only
         # upgrade to doubles after both halves repeatedly contain two players.
@@ -164,6 +166,9 @@ class PlayerTracker:
         if current is None or reference is None:
             return 0.0
         current, reference = np.asarray(current, dtype=float), np.asarray(reference, dtype=float)
+        if current.size > 3 and reference.size == current.size:
+            denominator = float(np.linalg.norm(current) * np.linalg.norm(reference))
+            return 1.0 - float(np.dot(current, reference) / denominator) if denominator else 0.0
         hue = min(abs(current[0] - reference[0]), 180 - abs(current[0] - reference[0])) / 90.0
         saturation = abs(current[1] - reference[1]) / 255.0
         value = abs(current[2] - reference[2]) / 255.0
@@ -181,10 +186,12 @@ class PlayerTracker:
         if not candidates or not slots:
             return {}
 
-        # Keep at most the two most court-relevant candidates if pose produced
-        # extras. For the far half prefer lower image points; for the near half
-        # prefer higher image points, then restore left-to-right order.
-        if len(candidates) > len(slots):
+        # During initialization keep the most court-relevant candidates. Once
+        # identities exist, do not discard candidates by image height before
+        # comparing Track ID, motion and appearance: that used to select a
+        # sideline person while the real overlapping player was still present.
+        has_identity_history = any(self.last_positions[slot] is not None for slot in slots)
+        if len(candidates) > len(slots) and not has_identity_history:
             reverse = region == "upper"
             candidates = sorted(candidates, key=lambda point: point[1], reverse=reverse)[: len(slots)]
         candidates.sort(key=lambda point: point[0])
@@ -201,6 +208,25 @@ class PlayerTracker:
             else:
                 slot = slots[0]
             return {slot: candidates[0]}
+
+        if has_identity_history:
+            best = min(
+                permutations(candidates, len(slots)),
+                key=lambda ordered: sum(
+                    self._assignment_cost(slot, point, appearance_features)
+                    for slot, point in zip(slots, ordered)
+                ),
+            )
+            matched = {}
+            for slot, point in zip(slots, best):
+                previous = self._predicted_position(slot)
+                appearance_distance = self._appearance_distance(slot, point, appearance_features)
+                has_appearance = (appearance_features and appearance_features.get(point[1]) is not None
+                                  and self.appearance.get(slot) is not None)
+                if (previous is None or self._tracking_distance(point, previous) <= 1.35
+                        or (has_appearance and appearance_distance <= .40)):
+                    matched[slot] = point
+            return matched
 
         first, second = candidates[:2]
         left_slot, right_slot = slots
@@ -240,6 +266,15 @@ class PlayerTracker:
         players_record = self._initialize_player_record()
         upper, lower = [], []
         for point in centroids:
+            track_id = track_ids.get(point[1]) if track_ids else None
+            if track_id is not None:
+                motion = self.track_motion.setdefault(track_id, deque(maxlen=max(10, int(self.fps * 3))))
+                motion.append(tuple(point))
+                if len(motion) >= max(10, int(self.fps * 2)):
+                    xs = [position[0] for position in motion]
+                    ys = [position[1] for position in motion]
+                    if float(np.hypot(max(xs) - min(xs), max(ys) - min(ys))) < 18.0:
+                        continue
             court_position = self.court_mapper.image_to_court(point)
             if court_position is not None and len(court_position) >= 2:
                 raw_region = "upper" if float(court_position[1]) < 6.7 else "lower"

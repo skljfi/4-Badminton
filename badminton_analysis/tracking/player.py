@@ -37,6 +37,7 @@ class PlayerTracker:
         self.track_id_to_slot = {}
         self.slot_track_id = {slot: None for slot in self.SLOT_NAMES}
         self.missing_frames = {slot: 0 for slot in self.SLOT_NAMES}
+        self.last_emitted_positions = {slot: None for slot in self.SLOT_NAMES}
         self.track_motion = {}
         mapping = output_mapping if isinstance(output_mapping, dict) else {}
         self.output_mapping = ({target: source for target, source in mapping.items()
@@ -153,8 +154,8 @@ class PlayerTracker:
         return float(np.linalg.norm(np.asarray(a, dtype=float) - np.asarray(b, dtype=float)))
 
     def _tracking_distance(self, point, reference):
-        point_court = self.court_mapper.image_to_court(point)
-        reference_court = self.court_mapper.image_to_court(reference)
+        point_court = self.court_mapper.image_to_court(np.asarray(point, dtype=float).tolist())
+        reference_court = self.court_mapper.image_to_court(np.asarray(reference, dtype=float).tolist())
         if len(point_court) >= 2 and len(reference_court) >= 2:
             return self._distance(point_court, reference_court)
         return self._distance(point, reference)
@@ -163,6 +164,11 @@ class PlayerTracker:
         history = list(self.history[slot])
         if len(history) >= 2:
             previous, current = np.asarray(history[-2]), np.asarray(history[-1])
+            # Do not amplify an already implausible association into another
+            # frame. Normal badminton movement between adjacent video frames
+            # is far below 0.45 court meters.
+            if self._tracking_distance(current, previous) > .30:
+                return tuple(current.tolist())
             predicted = current + (current - previous)
             return tuple(predicted.tolist())
         return self.last_positions[slot]
@@ -186,6 +192,19 @@ class PlayerTracker:
         position_cost = self._tracking_distance(point, previous) if previous is not None else 0.0
         return position_cost + self._appearance_distance(slot, point, appearance_features) * 3.0
 
+    def _plausible_reassociation(self, slot, point):
+        emitted = self.last_emitted_positions.get(slot)
+        if emitted is not None:
+            return self._tracking_distance(point, emitted) <= .55
+        previous = self._predicted_position(slot)
+        if previous is None:
+            return True
+        gap_seconds = self.missing_frames.get(slot, 0) / max(1.0, float(self.fps))
+        # Normal frame-to-frame movement must remain local. A temporarily
+        # missing player gets a wider gate, capped at two court meters.
+        limit = min(2.0, .40 + gap_seconds * 5.0)
+        return self._tracking_distance(point, previous) <= limit
+
     def _assign_region(self, region, candidates, appearance_features=None, excluded_slots=None):
         excluded_slots = set(excluded_slots or ())
         slots = tuple(slot for slot in self._active_slots(region) if slot not in excluded_slots)
@@ -206,6 +225,8 @@ class PlayerTracker:
         if len(slots) == 1:
             previous = self._predicted_position(slots[0])
             selected = min(candidates, key=lambda point: self._assignment_cost(slots[0], point, appearance_features)) if previous else candidates[0]
+            if previous is not None and not self._plausible_reassociation(slots[0], selected):
+                return {}
             return {slots[0]: selected}
 
         if len(candidates) == 1:
@@ -214,6 +235,8 @@ class PlayerTracker:
                 slot = min(previous_slots, key=lambda item: self._assignment_cost(item, candidates[0], appearance_features))
             else:
                 slot = slots[0]
+            if self.last_positions[slot] is not None and not self._plausible_reassociation(slot, candidates[0]):
+                return {}
             return {slot: candidates[0]}
 
         if has_identity_history:
@@ -226,12 +249,7 @@ class PlayerTracker:
             )
             matched = {}
             for slot, point in zip(slots, best):
-                previous = self._predicted_position(slot)
-                appearance_distance = self._appearance_distance(slot, point, appearance_features)
-                has_appearance = (appearance_features and appearance_features.get(point[1]) is not None
-                                  and self.appearance.get(slot) is not None)
-                if (previous is None or self._tracking_distance(point, previous) <= 1.35
-                        or (has_appearance and appearance_distance <= .40)):
+                if self._plausible_reassociation(slot, point):
                     matched[slot] = point
             return matched
 
@@ -312,7 +330,8 @@ class PlayerTracker:
             for point in list(remaining[region]):
                 track_id = track_ids.get(point[1]) if track_ids else None
                 slot = self.track_id_to_slot.get(track_id)
-                if slot and slot in self._active_slots(region) and slot not in assignments:
+                if (slot and slot in self._active_slots(region) and slot not in assignments
+                        and self._plausible_reassociation(slot, point)):
                     assignments[slot] = point
                     remaining[region].remove(point)
         assignments.update(self._assign_region("upper", remaining["upper"], appearance_features,
@@ -352,6 +371,7 @@ class PlayerTracker:
                 continue
             self.missing_frames[slot] += 1
             if self.missing_frames[slot] > prediction_limit or self.last_positions[slot] is None:
+                self.last_emitted_positions[slot] = None
                 continue
             predicted = self._predicted_position(slot)
             court_position = self.court_mapper.image_to_court(predicted)
@@ -367,6 +387,7 @@ class PlayerTracker:
                     continue
                 court_position[1] = max(court_position[1], 6.71)
             self.players[slot] = predicted
+            self.last_emitted_positions[slot] = predicted
             player_record = players_record[slot]
             player_record['image'] = self._point_or_none(predicted)
             player_record['court'] = self._point_or_none(court_position)
@@ -378,6 +399,7 @@ class PlayerTracker:
 
     def _update_player_position(self, slot, centroid, left_hand_pos, right_hand_pos, players_record):
         self.players[slot] = centroid
+        self.last_emitted_positions[slot] = centroid
         self.last_positions[slot] = centroid
         self.history[slot].append(centroid)
         court_position = self.court_mapper.image_to_court(centroid)

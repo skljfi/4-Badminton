@@ -153,13 +153,6 @@ class BadmintonAnalysisSystem:
         self.video_name = os.path.basename(self.video_path)[:-4]
         self.save_dir = output_dir or os.path.join('outputs', self.video_name)
         os.makedirs(self.save_dir, exist_ok=True)
-        if self.player_pose_visualizer is not None:
-            zones_path = Path(self.save_dir) / 'person_exclusion_zones.json'
-            try:
-                zones_data = json.loads(zones_path.read_text(encoding='utf-8'))
-                self.player_pose_visualizer.exclusion_zones = zones_data.get('polygons', [])
-            except (OSError, ValueError, TypeError):
-                self.player_pose_visualizer.exclusion_zones = []
         self.identity_mapping = None
         identity_path = Path(self.save_dir) / 'identity_correction.json'
         try:
@@ -200,6 +193,12 @@ class BadmintonAnalysisSystem:
                 show_performance_stats=False,
                 court_filter_margin=self.court_filter_margin,
             )
+            zones_path = Path(self.save_dir) / 'person_exclusion_zones.json'
+            try:
+                zones_data = json.loads(zones_path.read_text(encoding='utf-8'))
+                self.player_pose_visualizer.exclusion_zones = zones_data.get('polygons', [])
+            except (OSError, ValueError, TypeError):
+                self.player_pose_visualizer.exclusion_zones = []
         
 
         self.court_trajectory_visualizer = CourtTrajectoryVisualizer()

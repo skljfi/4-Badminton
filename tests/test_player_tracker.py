@@ -91,17 +91,17 @@ class PlayerTrackerTest(unittest.TestCase):
     def test_appearance_keeps_identity_when_partners_cross(self):
         tracker, _writer = self.make_tracker()
         tracker.game_type = "doubles"
-        tracker.last_positions["N0"] = (25, 25)
-        tracker.last_positions["N1"] = (75, 30)
-        tracker.history["N0"].append((25, 25))
-        tracker.history["N1"].append((75, 30))
+        tracker.last_positions["N0"] = (48, 25)
+        tracker.last_positions["N1"] = (52, 30)
+        tracker.history["N0"].append((48, 25))
+        tracker.history["N1"].append((52, 30))
         tracker.appearance["N0"] = np.asarray([0, 220, 140], dtype=float)
         tracker.appearance["N1"] = np.asarray([60, 220, 140], dtype=float)
         appearances = {25: [0, 220, 140], 30: [60, 220, 140],
                        70: [100, 180, 120], 75: [130, 180, 120]}
-        assignments = tracker._assign_region("upper", [(70, 25), (30, 30)], appearances)
-        self.assertEqual(assignments["N0"], (70, 25))
-        self.assertEqual(assignments["N1"], (30, 30))
+        assignments = tracker._assign_region("upper", [(53, 25), (47, 30)], appearances)
+        self.assertEqual(assignments["N0"], (53, 25))
+        self.assertEqual(assignments["N1"], (47, 30))
 
     def test_history_selects_real_players_before_sideline_candidate(self):
         tracker, _writer = self.make_tracker()
@@ -126,14 +126,14 @@ class PlayerTrackerTest(unittest.TestCase):
     def test_track_id_keeps_slot_when_partners_cross(self):
         tracker, _writer = self.make_tracker()
         tracker.game_type = "doubles"
-        first = [(25, 25), (75, 30), (30, 70), (75, 75)]
+        first = [(48, 25), (52, 30), (30, 70), (75, 75)]
         tracker.update(1, first, [0, 0], {}, {}, 1,
                        track_ids={25: 101, 30: 102, 70: 201, 75: 202})
-        crossed = [(70, 25), (30, 30), (32, 70), (73, 75)]
+        crossed = [(53, 25), (47, 30), (32, 70), (73, 75)]
         tracker.update(2, crossed, [0, 0], {}, {}, 2,
                        track_ids={25: 101, 30: 102, 70: 201, 75: 202})
-        self.assertEqual(tracker.players["N0"], (70, 25))
-        self.assertEqual(tracker.players["N1"], (30, 30))
+        self.assertEqual(tracker.players["N0"], (53, 25))
+        self.assertEqual(tracker.players["N1"], (47, 30))
 
     def test_short_track_gap_uses_bounded_prediction(self):
         tracker, writer = self.make_tracker()
@@ -146,6 +146,28 @@ class PlayerTrackerTest(unittest.TestCase):
         for frame in range(4, 4 + max(3, int(tracker.fps * .35))):
             tracker.update(frame, [], [0, 0], {}, {}, frame, track_ids={})
         self.assertIsNone(writer.records[-1]["players"]["N0"]["court"])
+
+    def test_prediction_does_not_amplify_implausible_jump(self):
+        tracker, _writer = self.make_tracker()
+        tracker.history["N0"].append((10, 20))
+        tracker.history["N0"].append((90, 20))
+        self.assertEqual(tracker._predicted_position("N0"), (90, 20))
+
+    def test_reappearance_cannot_jump_from_visible_prediction(self):
+        tracker, _writer = self.make_tracker()
+        tracker.last_positions["N0"] = (20, 25)
+        tracker.last_emitted_positions["N0"] = (22, 25)
+        tracker.missing_frames["N0"] = 5
+        self.assertFalse(tracker._plausible_reassociation("N0", (70, 25)))
+
+    def test_single_candidate_cannot_replace_distant_visible_player(self):
+        tracker, _writer = self.make_tracker()
+        tracker.game_type = "doubles"
+        tracker.last_positions["N0"] = (20, 25)
+        tracker.last_positions["N1"] = (80, 25)
+        tracker.last_emitted_positions["N0"] = (20, 25)
+        tracker.last_emitted_positions["N1"] = (80, 25)
+        self.assertEqual(tracker._assign_region("upper", [(50, 25)]), {})
 
     def test_long_static_track_is_filtered_as_off_court_person(self):
         tracker, writer = self.make_tracker()

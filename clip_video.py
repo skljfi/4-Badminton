@@ -11,7 +11,7 @@
   timeline   - 输出回合时间线 JSON（供外部使用）
 """
 
-import json, os, subprocess, sys, tempfile
+import json, os, shutil, subprocess, sys, tempfile
 from collections import deque
 from pathlib import Path
 
@@ -576,22 +576,33 @@ def clip_clips(video_path, rallies, output_dir, fps, padding_sec=1.0,
 
 def clip_highlights(video_path, rallies, output_dir, fps, padding_sec=2.0,
                     records=None, enhance_annotated=False, enhance_review=False,
-                    audio_source=None, name_suffix='', focus_pair=None):
+                    audio_source=None, name_suffix='', focus_pair=None,
+                    segment_cache_dir=None):
     """将所有回合拼接为一个集锦视频"""
     os.makedirs(output_dir, exist_ok=True)
     ffmpeg = find_ffmpeg()
 
     # Step 1: 切出每个回合
     clips = []
+    cache_dir = Path(segment_cache_dir) if segment_cache_dir else None
+    if cache_dir:
+        cache_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         for i, r in enumerate(rallies):
             start = max(0, r["start_sec"] - padding_sec)
             end = r["end_sec"] + padding_sec
             clip_path = os.path.join(tmp, f"clip_{i:04d}.mp4")
-            run_ffmpeg([
-                ffmpeg, "-y", "-i", video_path, "-ss", str(start),
-                "-t", str(end - start), *h264_encode_args(23), clip_path,
-            ], clip_path)
+            cached = cache_dir / f"rally_{int(r['id']):03d}_{int(r['start_frame'])}_{int(r['end_frame'])}.mp4" if cache_dir else None
+            if cached and cached.exists() and cached.stat().st_size > 0:
+                shutil.copy2(cached, clip_path)
+            else:
+                target = str(cached) if cached else clip_path
+                run_ffmpeg([
+                    ffmpeg, "-y", "-i", video_path, "-ss", str(start),
+                    "-t", str(end - start), *h264_encode_args(23), target,
+                ], target)
+                if cached:
+                    shutil.copy2(cached, clip_path)
             if enhance_annotated or enhance_review:
                 enhanced_path = os.path.join(tmp, f"enhanced_{i:04d}.mp4")
                 renderer = enhance_review_clip if enhance_review else enhance_annotated_clip
@@ -658,6 +669,7 @@ def main():
                    choices=["N0,N1", "N0,F0", "N0,F1", "N1,F0", "N1,F1", "F0,F1"],
                    help="同队复盘焦点")
     p.add_argument("--min-pair-coverage", type=float, default=0.0, help="竖屏复盘每回合同队共同可见率阈值")
+    p.add_argument("--segment-cache-dir", help="可复用的回合基础切片缓存目录")
     args = p.parse_args()
 
     with open(args.rally_file, encoding="utf-8-sig") as f:
@@ -699,7 +711,7 @@ def main():
     elif args.mode == "highlights":
         clip_highlights(args.video_path, rallies, args.output_dir, fps, args.padding, records,
                         args.enhance_annotated, args.enhance_review, args.audio_source,
-                        args.name_suffix, focus_pair)
+                        args.name_suffix, focus_pair, args.segment_cache_dir)
     elif args.mode == "timeline":
         clip_timeline(args.video_path, rallies, args.output_dir, fps)
 

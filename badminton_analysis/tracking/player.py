@@ -34,6 +34,7 @@ class PlayerTracker:
         self.appearance = {slot: None for slot in self.SLOT_NAMES}
         self.track_id_to_slot = {}
         self.slot_track_id = {slot: None for slot in self.SLOT_NAMES}
+        self.missing_frames = {slot: 0 for slot in self.SLOT_NAMES}
 
         # A high percentile tolerates occasional missed detections. We only
         # upgrade to doubles after both halves repeatedly contain two players.
@@ -53,6 +54,7 @@ class PlayerTracker:
             "image": None,
             "court": None,
             "speed": None,
+            "predicted": False,
             "hands": {"left": None, "right": None},
         }
 
@@ -276,6 +278,7 @@ class PlayerTracker:
 
         for slot, centroid in assignments.items():
             try:
+                self.missing_frames[slot] = 0
                 left_hand = left_hand_positions.get(centroid[1])
                 right_hand = right_hand_positions.get(centroid[1])
                 self._update_player_position(slot, centroid, left_hand, right_hand, players_record)
@@ -297,6 +300,33 @@ class PlayerTracker:
                 self.rally_stats[slot]["total_frames"] += 1
             except Exception as exc:
                 print(f"Error processing player position: {exc}")
+
+        prediction_limit = max(3, int(self.fps * .35))
+        for slot in self.SLOT_NAMES:
+            if slot in assignments:
+                continue
+            self.missing_frames[slot] += 1
+            if self.missing_frames[slot] > prediction_limit or self.last_positions[slot] is None:
+                continue
+            predicted = self._predicted_position(slot)
+            court_position = self.court_mapper.image_to_court(predicted)
+            if court_position is None or len(court_position) < 2:
+                continue
+            court_position = np.asarray(court_position, dtype=float)
+            if slot.startswith('N'):
+                if not (0 <= court_position[0] <= 6.1 and 0 <= court_position[1] <= 7.15):
+                    continue
+                court_position[1] = min(court_position[1], 6.69)
+            else:
+                if not (0 <= court_position[0] <= 6.1 and 6.25 <= court_position[1] <= 13.4):
+                    continue
+                court_position[1] = max(court_position[1], 6.71)
+            self.players[slot] = predicted
+            player_record = players_record[slot]
+            player_record['image'] = self._point_or_none(predicted)
+            player_record['court'] = self._point_or_none(court_position)
+            player_record['speed'] = float(self.current_speed[slot])
+            player_record['predicted'] = True
 
         self.write_detection_record(frame_index, players_record, ball_image_position, detect_frame_count)
         return self.players

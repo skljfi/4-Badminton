@@ -133,6 +133,24 @@ def _result_payload(video_path):
     except (OSError, ValueError, TypeError):
         pass
     analysis_stale = (save_dir / 'analysis_stale.json').exists()
+    export_files = []
+    style_labels = {
+        '01_original': '原始画面',
+        '02_ai_annotated': 'AI标注',
+        '03_tactical_review_vertical': '竖屏复盘',
+    }
+    exports_root = save_dir / 'exports'
+    if exports_root.exists():
+        for path in sorted(exports_root.rglob('*.mp4'), key=lambda item: item.stat().st_mtime, reverse=True):
+            relative = path.relative_to(save_dir).as_posix()
+            style_dir = path.relative_to(exports_root).parts[0] if path.relative_to(exports_root).parts else ''
+            export_files.append({
+                'name': path.name,
+                'style': style_labels.get(style_dir, style_dir),
+                'mode': path.parent.name,
+                'size_mb': round(path.stat().st_size / 1024 / 1024, 1),
+                'url': f'/api/output/{stem}/{relative}?v={path.stat().st_mtime_ns}',
+            })
     metadata = {}
     match_format = {}
     try:
@@ -213,6 +231,7 @@ def _result_payload(video_path):
         'pair_quality': pair_quality,
         'team_layout': team_layout,
         'analysis_stale': analysis_stale,
+        'exports': export_files,
     }
 
 
@@ -780,6 +799,10 @@ def api_clip():
         '--padding', str(padding),
         '--name-suffix', version_suffix,
     ]
+    cache_family = 'original' if clip_style == 'original' else 'ai_base'
+    cache_version = f'{source_video.stat().st_mtime_ns}_{rally_file.stat().st_mtime_ns}_{padding}'
+    segment_cache_dir = save_dir / 'exports' / '_cache' / cache_family / cache_version
+    cmd.extend(['--segment-cache-dir', str(segment_cache_dir)])
     if clip_style in {'annotated', 'review'}:
         cmd.extend(['--detections', str(detections_file), '--audio-source', str(video_path)])
         cmd.append('--enhance-annotated' if clip_style == 'annotated' else '--enhance-review')

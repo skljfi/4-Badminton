@@ -113,6 +113,18 @@ class PlayerTrackerTest(unittest.TestCase):
                        track_ids={25: 101, 30: 102, 70: 201, 75: 202})
         self.assertEqual(tracker.players["N0"], (70, 25))
         self.assertEqual(tracker.players["N1"], (30, 30))
+
+    def test_short_track_gap_uses_bounded_prediction(self):
+        tracker, writer = self.make_tracker()
+        tracker.game_type = "doubles"
+        tracker.update(1, [(20, 25)], [0, 0], {}, {}, 1, track_ids={25: 101})
+        tracker.update(2, [(22, 25)], [0, 0], {}, {}, 2, track_ids={25: 101})
+        tracker.update(3, [], [0, 0], {}, {}, 3, track_ids={})
+        self.assertTrue(writer.records[-1]["players"]["N0"]["predicted"])
+        self.assertIsNotNone(writer.records[-1]["players"]["N0"]["court"])
+        for frame in range(4, 4 + max(3, int(tracker.fps * .35))):
+            tracker.update(frame, [], [0, 0], {}, {}, frame, track_ids={})
+        self.assertIsNone(writer.records[-1]["players"]["N0"]["court"])
         for frame in range(1, 13):
             self.update(tracker, frame, [(25, 25), (70, 30), (30, 70), (75, 75)])
         self.assertEqual(tracker.get_match_format()["type"], "doubles")

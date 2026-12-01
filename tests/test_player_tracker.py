@@ -101,6 +101,18 @@ class PlayerTrackerTest(unittest.TestCase):
         self.assertEqual(tracker.players["N0"], (50, 52))
         self.assertIsNone(tracker.players["F0"])
         self.assertLess(writer.records[-1]["players"]["N0"]["court"][1], 6.7)
+
+    def test_track_id_keeps_slot_when_partners_cross(self):
+        tracker, _writer = self.make_tracker()
+        tracker.game_type = "doubles"
+        first = [(25, 25), (75, 30), (30, 70), (75, 75)]
+        tracker.update(1, first, [0, 0], {}, {}, 1,
+                       track_ids={25: 101, 30: 102, 70: 201, 75: 202})
+        crossed = [(70, 25), (30, 30), (32, 70), (73, 75)]
+        tracker.update(2, crossed, [0, 0], {}, {}, 2,
+                       track_ids={25: 101, 30: 102, 70: 201, 75: 202})
+        self.assertEqual(tracker.players["N0"], (70, 25))
+        self.assertEqual(tracker.players["N1"], (30, 30))
         for frame in range(1, 13):
             self.update(tracker, frame, [(25, 25), (70, 30), (30, 70), (75, 75)])
         self.assertEqual(tracker.get_match_format()["type"], "doubles")

@@ -76,7 +76,7 @@ class BadmintonAnalysisSystem:
                  yolo_pose_model='yolo11n-pose.pt', show_pose_roi=True,
                   analysis_mode='full', detections_filename='detections.jsonl',
                   write_video=True, court_match_threshold=0.75, court_filter_margin=0.75,
-                  pose_confidence=0.25, pose_imgsz=640):
+                  pose_confidence=0.25, pose_imgsz=640, pose_tracking=False):
         self.video_path = video_path
         self.show_display = show_display
         self.language = language
@@ -93,6 +93,7 @@ class BadmintonAnalysisSystem:
         self.court_filter_margin = max(0.0, float(court_filter_margin))
         self.pose_confidence = max(0.01, min(1.0, float(pose_confidence)))
         self.pose_imgsz = max(320, int(pose_imgsz))
+        self.pose_tracking = bool(pose_tracking)
 
 
         self.show_skeletons = show_skeletons
@@ -122,6 +123,7 @@ class BadmintonAnalysisSystem:
                     model_path=self.yolo_pose_model,
                     conf=getattr(self, 'pose_confidence', 0.25),
                     imgsz=getattr(self, 'pose_imgsz', 640),
+                    use_tracking=getattr(self, 'pose_tracking', False),
                 )
             else:
                 self.rtmpose_processor = RTMPoseProcessor(mode=self.pose_mode, pose_family=self.pose_family)
@@ -390,7 +392,8 @@ class BadmintonAnalysisSystem:
         if self.player_tracker is not None:
             self.player_tracker.update(frame_count, centroids, ball_position,
                                        point_left_hands, point_right_hands, detect_frame_count,
-                                       appearance_features=self.player_pose_visualizer.appearance_features)
+                                       appearance_features=self.player_pose_visualizer.appearance_features,
+                                       track_ids=self.player_pose_visualizer.track_ids)
         else:
             self.detection_writer.write({
                 "schema_version": "1.1",

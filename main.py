@@ -36,6 +36,7 @@ def main():
                         help='球员脚点允许超出球场的米制容差')
     parser.add_argument('--pose-confidence', type=float, default=0.25, help='YOLO Pose 检测置信度')
     parser.add_argument('--pose-imgsz', type=int, default=640, help='YOLO Pose 推理输入尺寸')
+    parser.add_argument('--pose-tracking', choices=['true', 'false'], default='false', help='启用持久多目标Track ID')
     args = parser.parse_args()
 
     load_runtime_dependencies()
@@ -70,6 +71,7 @@ def main():
         court_filter_margin=args.court_filter_margin,
         pose_confidence=args.pose_confidence,
         pose_imgsz=args.pose_imgsz,
+        pose_tracking=args.pose_tracking == 'true',
     )
 
     system.keep_audio = args.audio == 'true'

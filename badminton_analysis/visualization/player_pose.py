@@ -23,6 +23,7 @@ class PlayerPoseVisualizer:
         self.show_performance_stats = show_performance_stats
         self.current_pose_data = None
         self.appearance_features = {}
+        self.track_ids = {}
         self.court_mapper = None
         self.court_filter_margin = court_filter_margin
 
@@ -46,6 +47,7 @@ class PlayerPoseVisualizer:
         point_left_hands = {}
         point_right_hands = {}
         self.appearance_features = {}
+        self.track_ids = {}
 
         t0 = time.time()
         keypoints_all, _confidence_scores = self.rtmpose_processor.process_frame(roi)
@@ -62,6 +64,7 @@ class PlayerPoseVisualizer:
         active_court_mapper = court_mapper or self.court_mapper
 
         pose_boxes = getattr(self.rtmpose_processor, 'last_boxes', None)
+        pose_track_ids = getattr(self.rtmpose_processor, 'last_track_ids', None)
         for person_index, kp in enumerate(persons):
             kp_arr = np.asarray(kp)
             if kp_arr.ndim != 2 or kp_arr.shape[0] < 17 or kp_arr.shape[1] < 2:
@@ -88,6 +91,8 @@ class PlayerPoseVisualizer:
 
             filtered_people.append(kp_arr)
             centroids.append(mid_point)
+            if pose_track_ids is not None and person_index < len(pose_track_ids):
+                self.track_ids[mid_point[1]] = int(pose_track_ids[person_index])
             torso_indices = [index for index in (5, 6, 11, 12)
                              if kp_arr[index, 0] > 1 and kp_arr[index, 1] > 1]
             if len(torso_indices) >= 3:

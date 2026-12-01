@@ -5,6 +5,7 @@ opencv-contrib-python==4.10.0.84
 numpy==1.26.4
 pillow==11.3.0
 ultralytics>=8.0.0
+lap>=0.5.12
 rtmlib>=0.0.1
 onnxruntime==1.18.1
 pandas==2.3.3

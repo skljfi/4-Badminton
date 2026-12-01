@@ -285,8 +285,9 @@ def main():
     shutil.copy2(output / "court_annotations.txt", shuttle_dir / "court_annotations.txt")
 
     python = sys.executable
-    pose_imgsz = 960 if template_mode == 'adaptive' else 640
+    pose_imgsz = 1280 if template_mode == 'adaptive' else 640
     pose_confidence = 0.10 if template_mode == 'adaptive' else 0.25
+    pose_tracking = template_mode == 'adaptive'
     common = ["--display", "false", "--visualize-positions", "false", "--audio", "false"]
     player_command = [python, str(ROOT / "main.py"), "--video-path", str(proxy),
                       "--template-path", str(proxy_template), "--output-dir", str(players_dir),
@@ -298,7 +299,8 @@ def main():
                       "--court-match-threshold", str(court_threshold),
                       "--court-filter-margin", "0.0",
                       "--pose-imgsz", str(pose_imgsz),
-                      "--pose-confidence", str(pose_confidence)] + common
+                      "--pose-confidence", str(pose_confidence),
+                      "--pose-tracking", "true" if pose_tracking else "false"] + common
     shuttle_command = [python, str(ROOT / "main.py"), "--video-path", str(video),
                        "--template-path", str(view_template), "--output-dir", str(shuttle_dir),
                        "--analysis-mode", "shuttle", "--detections-name", "shuttle.jsonl",
@@ -341,7 +343,8 @@ def main():
     metadata["analysis_mode"] = "hybrid"
     metadata["hybrid"] = {"proxy_height": args.proxy_height, "players": "proxy", "shuttlecock": "original"}
     metadata["court_view"] = {"template_mode": template_mode, "match_threshold": court_threshold}
-    metadata["pose_inference"] = {"imgsz": pose_imgsz, "confidence": pose_confidence}
+    metadata["pose_inference"] = {"imgsz": pose_imgsz, "confidence": pose_confidence,
+                                  "tracking": pose_tracking}
     metadata["compute"] = {"ai": ai_compute_device(),
                            "video_encoder": preferred_h264_encoder(), "fallback": "cpu"}
     (output / "metadata.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")

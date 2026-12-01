@@ -32,6 +32,8 @@ class PlayerTracker:
         self.rally_stats = {slot: self._empty_stats() for slot in self.SLOT_NAMES}
         self.current_speed = {slot: 0 for slot in self.SLOT_NAMES}
         self.appearance = {slot: None for slot in self.SLOT_NAMES}
+        self.track_id_to_slot = {}
+        self.slot_track_id = {slot: None for slot in self.SLOT_NAMES}
 
         # A high percentile tolerates occasional missed detections. We only
         # upgrade to doubles after both halves repeatedly contain two players.
@@ -170,8 +172,9 @@ class PlayerTracker:
         position_cost = self._tracking_distance(point, previous) if previous is not None else 0.0
         return position_cost + self._appearance_distance(slot, point, appearance_features) * 3.0
 
-    def _assign_region(self, region, candidates, appearance_features=None):
-        slots = self._active_slots(region)
+    def _assign_region(self, region, candidates, appearance_features=None, excluded_slots=None):
+        excluded_slots = set(excluded_slots or ())
+        slots = tuple(slot for slot in self._active_slots(region) if slot not in excluded_slots)
         candidates = list(candidates)
         if not candidates or not slots:
             return {}
@@ -230,7 +233,8 @@ class PlayerTracker:
         self.detection_writer.write(record)
 
     def update(self, frame_index, centroids, ball_image_position, left_hand_positions,
-               right_hand_positions, detect_frame_count, appearance_features=None):
+               right_hand_positions, detect_frame_count, appearance_features=None,
+               track_ids=None):
         players_record = self._initialize_player_record()
         upper, lower = [], []
         for point in centroids:
@@ -256,8 +260,18 @@ class PlayerTracker:
         self._observe_player_count(len(upper), len(lower))
 
         assignments = {}
-        assignments.update(self._assign_region("upper", upper, appearance_features))
-        assignments.update(self._assign_region("lower", lower, appearance_features))
+        remaining = {"upper": list(upper), "lower": list(lower)}
+        for region in ("upper", "lower"):
+            for point in list(remaining[region]):
+                track_id = track_ids.get(point[1]) if track_ids else None
+                slot = self.track_id_to_slot.get(track_id)
+                if slot and slot in self._active_slots(region) and slot not in assignments:
+                    assignments[slot] = point
+                    remaining[region].remove(point)
+        assignments.update(self._assign_region("upper", remaining["upper"], appearance_features,
+                                               excluded_slots=assignments))
+        assignments.update(self._assign_region("lower", remaining["lower"], appearance_features,
+                                               excluded_slots=assignments))
         self.players = {slot: None for slot in self.SLOT_NAMES}
 
         for slot, centroid in assignments.items():
@@ -270,6 +284,15 @@ class PlayerTracker:
                     previous_feature = self.appearance.get(slot)
                     self.appearance[slot] = (np.asarray(feature, dtype=float) if previous_feature is None
                                              else np.asarray(previous_feature) * .85 + np.asarray(feature) * .15)
+                track_id = track_ids.get(centroid[1]) if track_ids else None
+                if track_id is not None:
+                    old_track_id = self.slot_track_id.get(slot)
+                    if old_track_id is not None and old_track_id != track_id:
+                        self.track_id_to_slot.pop(old_track_id, None)
+                    previous_slot = self.track_id_to_slot.get(track_id)
+                    if previous_slot is None or previous_slot == slot:
+                        self.track_id_to_slot[track_id] = slot
+                        self.slot_track_id[slot] = track_id
                 self.match_stats[slot]["total_frames"] += 1
                 self.rally_stats[slot]["total_frames"] += 1
             except Exception as exc:

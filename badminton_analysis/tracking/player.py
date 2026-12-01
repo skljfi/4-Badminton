@@ -18,7 +18,8 @@ class PlayerTracker:
         "F1": (210, 80, 255),
     }
 
-    def __init__(self, corners, threshold=680, history_size=50, detection_writer=None, fps=30):
+    def __init__(self, corners, threshold=680, history_size=50, detection_writer=None, fps=30,
+                 output_mapping=None):
         self.threshold = threshold
         self.fps = fps
         self.detection_writer = detection_writer
@@ -37,6 +38,11 @@ class PlayerTracker:
         self.slot_track_id = {slot: None for slot in self.SLOT_NAMES}
         self.missing_frames = {slot: 0 for slot in self.SLOT_NAMES}
         self.track_motion = {}
+        mapping = output_mapping if isinstance(output_mapping, dict) else {}
+        self.output_mapping = ({target: source for target, source in mapping.items()
+                                if target in self.SLOT_NAMES and source in self.SLOT_NAMES}
+                               if len(mapping) == 4 else {slot: slot for slot in self.SLOT_NAMES})
+        self.source_to_output = {source: target for target, source in self.output_mapping.items()}
 
         # A high percentile tolerates occasional missed detections. We only
         # upgrade to doubles after both halves repeatedly contain two players.
@@ -132,7 +138,8 @@ class PlayerTracker:
         # old behavior F0 could be P2 during warm-up, then become P3 after the
         # tracker upgraded the match to doubles.
         if slot in self.SLOT_NAMES:
-            return f"P{self.SLOT_NAMES.index(slot) + 1}"
+            output_slot = self.source_to_output.get(slot, slot)
+            return f"P{self.SLOT_NAMES.index(output_slot) + 1}"
         return slot
 
     def _active_slots(self, region):
@@ -246,9 +253,12 @@ class PlayerTracker:
             return
 
         # Keep upper/lower aliases so existing heatmap readers remain valid.
-        compatible_players = dict(players_record)
-        compatible_players["upper"] = players_record["N0"]
-        compatible_players["lower"] = players_record["F0"]
+        compatible_players = {
+            target: players_record.get(source, self._empty_player_record())
+            for target, source in self.output_mapping.items()
+        }
+        compatible_players["upper"] = compatible_players["N0"]
+        compatible_players["lower"] = compatible_players["F0"]
         record = {
             "schema_version": "1.1",
             "frame": int(frame_index),

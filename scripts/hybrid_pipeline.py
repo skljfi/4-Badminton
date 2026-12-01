@@ -282,6 +282,24 @@ def main():
     scaled_roi = [(x * sx, y * sy) for x, y in annotations.get("roi_corners", [])]
     write_annotations(players_dir / "court_annotations.txt", scaled_corners, proxy_width,
                       args.proxy_height, scaled_roi)
+    exclusion_path = output / 'person_exclusion_zones.json'
+    if exclusion_path.exists():
+        try:
+            exclusion_data = json.loads(exclusion_path.read_text(encoding='utf-8'))
+            zone_width = float(exclusion_data.get('width') or source_width)
+            zone_height = float(exclusion_data.get('height') or source_height)
+            zone_sx, zone_sy = proxy_width / max(1, zone_width), args.proxy_height / max(1, zone_height)
+            scaled_polygons = [[[float(x) * zone_sx, float(y) * zone_sy] for x, y in polygon]
+                               for polygon in exclusion_data.get('polygons', [])]
+            (players_dir / 'person_exclusion_zones.json').write_text(
+                json.dumps({'polygons': scaled_polygons, 'width': proxy_width,
+                            'height': args.proxy_height}, ensure_ascii=False, indent=2),
+                encoding='utf-8')
+        except (OSError, ValueError, TypeError):
+            pass
+    identity_path = output / 'identity_correction.json'
+    if identity_path.exists():
+        shutil.copy2(identity_path, players_dir / 'identity_correction.json')
     shutil.copy2(output / "court_annotations.txt", shuttle_dir / "court_annotations.txt")
 
     python = sys.executable

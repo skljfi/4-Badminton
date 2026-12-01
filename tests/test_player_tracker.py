@@ -77,6 +77,17 @@ class PlayerTrackerTest(unittest.TestCase):
         tracker, _writer = self.make_tracker()
         self.assertEqual(tracker.get_focus_label("F0"), "P3")
 
+    def test_manual_identity_mapping_changes_labels_and_output_slots(self):
+        writer = MemoryWriter()
+        tracker = PlayerTracker(
+            corners=[(0, 0), (100, 0), (100, 100), (0, 100)], threshold=50,
+            detection_writer=writer, fps=30,
+            output_mapping={"N0": "N1", "N1": "N0", "F0": "F0", "F1": "F1"})
+        tracker.game_type = "doubles"
+        tracker.update(1, [(20, 25), (80, 30), (30, 70), (75, 75)], [0, 0], {}, {}, 1)
+        self.assertEqual(tracker.get_focus_label("N0"), "P2")
+        self.assertEqual(writer.records[-1]["players"]["N0"]["image"], [80.0, 30.0])
+
     def test_appearance_keeps_identity_when_partners_cross(self):
         tracker, _writer = self.make_tracker()
         tracker.game_type = "doubles"

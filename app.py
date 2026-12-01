@@ -2,6 +2,7 @@
 """Good-Badminton Web 前端"""
 
 import os, sys, json, time, subprocess, shutil, re, unicodedata, ast, itertools
+import math
 from datetime import datetime
 from pathlib import Path
 from flask import Flask, request, jsonify, send_file
@@ -118,6 +119,62 @@ def _processing_estimate(duration_sec):
     }
 
 
+PLAYER_SLOTS = ('N0', 'N1', 'F0', 'F1')
+
+
+def _identity_mapping(clicks, players, max_distance):
+    """Map target P1-P4 clicks to unique currently detected source slots."""
+    available = [(slot, (players.get(slot) or {}).get('image')) for slot in PLAYER_SLOTS]
+    available = [(slot, point) for slot, point in available if point and len(point) >= 2]
+    if len(clicks) != 4 or len(available) < 4:
+        return None
+    best = min(
+        itertools.permutations(available, 4),
+        key=lambda ordered: sum(math.hypot(float(clicks[index][0]) - float(item[1][0]),
+                                           float(clicks[index][1]) - float(item[1][1]))
+                                for index, item in enumerate(ordered)),
+    )
+    distances = [math.hypot(float(clicks[index][0]) - float(item[1][0]),
+                            float(clicks[index][1]) - float(item[1][1]))
+                 for index, item in enumerate(best)]
+    if any(distance > max_distance for distance in distances):
+        return None
+    return {target: best[index][0] for index, target in enumerate(PLAYER_SLOTS)}
+
+
+def _point_in_polygon(point, polygon):
+    x, y = float(point[0]), float(point[1])
+    inside = False
+    previous = polygon[-1]
+    for current in polygon:
+        x1, y1 = float(previous[0]), float(previous[1])
+        x2, y2 = float(current[0]), float(current[1])
+        if ((y1 > y) != (y2 > y)) and x < (x2 - x1) * (y - y1) / ((y2 - y1) or 1e-9) + x1:
+            inside = not inside
+        previous = current
+    return inside
+
+
+def _rewrite_detection_records(path, transform):
+    records = []
+    with path.open('r', encoding='utf-8') as handle:
+        for line in handle:
+            if line.strip():
+                records.append(transform(json.loads(line)))
+    temporary = path.with_suffix(path.suffix + '.tmp')
+    with temporary.open('w', encoding='utf-8', newline='\n') as handle:
+        for record in records:
+            handle.write(json.dumps(record, ensure_ascii=False, separators=(',', ':')) + '\n')
+    os.replace(temporary, path)
+    return len(records)
+
+
+def _refresh_position_charts(save_dir, fps):
+    from badminton_analysis.visualization.player_positions_zh import analyze_player_positions
+    analyze_player_positions(str(save_dir / 'detections.jsonl'),
+                             str(save_dir / 'position_visualizations'), fps=fps)
+
+
 def _result_payload(video_path):
     stem = video_path.stem
     save_dir = OUTPUTS / stem
@@ -214,6 +271,16 @@ def _result_payload(video_path):
             team_layout = layout_data['layout']
     except (OSError, ValueError, TypeError):
         pass
+    identity_correction = None
+    exclusion_zones = []
+    try:
+        identity_correction = json.loads((save_dir / 'identity_correction.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError, TypeError):
+        pass
+    try:
+        exclusion_zones = json.loads((save_dir / 'person_exclusion_zones.json').read_text(encoding='utf-8')).get('polygons', [])
+    except (OSError, ValueError, TypeError):
+        pass
     return {
         'video_name': stem,
         'output_video': f'/api/output/{stem}/detect_{stem}.mp4',
@@ -230,6 +297,8 @@ def _result_payload(video_path):
         'original_corners': original_corners,
         'pair_quality': pair_quality,
         'team_layout': team_layout,
+        'identity_correction': identity_correction,
+        'exclusion_zones': exclusion_zones,
         'analysis_stale': analysis_stale,
         'exports': export_files,
     }
@@ -296,6 +365,122 @@ def api_team_layout():
         json.dumps({'layout': layout, 'pairs': layouts[layout]}, ensure_ascii=False, indent=2),
         encoding='utf-8')
     return jsonify({'ok': True, 'layout': layout, 'pairs': layouts[layout]})
+
+
+@app.route('/api/player-corrections', methods=['POST'])
+def api_player_corrections():
+    data = request.get_json(silent=True) or {}
+    video_path = _video_path(data.get('video'))
+    if not video_path:
+        return jsonify({'error': '视频不存在'}), 404
+    save_dir = OUTPUTS / video_path.stem
+    detections_path = save_dir / 'detections.jsonl'
+    if not detections_path.exists():
+        return jsonify({'error': '请先完成AI分析'}), 400
+    try:
+        metadata = json.loads((save_dir / 'metadata.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError, TypeError):
+        metadata = {}
+    fps = float(metadata.get('video', {}).get('fps') or 30)
+    width = int(metadata.get('video', {}).get('width') or 1)
+    height = int(metadata.get('video', {}).get('height') or 1)
+    action = data.get('action')
+    backup_path = save_dir / 'detections_before_player_corrections.jsonl'
+
+    if action == 'reset':
+        if not backup_path.exists():
+            return jsonify({'error': '没有可恢复的人物校正备份'}), 400
+        shutil.copy2(backup_path, detections_path)
+        (save_dir / 'identity_correction.json').unlink(missing_ok=True)
+        (save_dir / 'person_exclusion_zones.json').unlink(missing_ok=True)
+        _refresh_position_charts(save_dir, fps)
+        (save_dir / 'analysis_stale.json').write_text(
+            json.dumps({'reason': 'player_corrections_reset', 'time': time.time()}), encoding='utf-8')
+        return jsonify({'ok': True, 'action': action})
+
+    if action in {'identity', 'exclusion'} and not backup_path.exists():
+        shutil.copy2(detections_path, backup_path)
+
+    if action == 'identity':
+        clicks = data.get('points') or []
+        try:
+            frame = max(1, int(round(float(data.get('time_sec', 0)) * fps)))
+            clicks = [[float(point[0]), float(point[1])] for point in clicks]
+        except (TypeError, ValueError, IndexError):
+            return jsonify({'error': '身份点击坐标格式错误'}), 400
+        nearest = None
+        with detections_path.open('r', encoding='utf-8') as handle:
+            for line in handle:
+                if not line.strip():
+                    continue
+                record = json.loads(line)
+                if nearest is None or abs(int(record.get('frame', 0)) - frame) < abs(int(nearest.get('frame', 0)) - frame):
+                    nearest = record
+        mapping = _identity_mapping(clicks, (nearest or {}).get('players', {}),
+                                    max(45.0, math.hypot(width, height) * .10))
+        if not mapping:
+            return jsonify({'error': '该帧没有四名清晰且可区分的球员，请换到四人同时可见的帧'}), 400
+        try:
+            previous_mapping = json.loads(
+                (save_dir / 'identity_correction.json').read_text(encoding='utf-8')).get('mapping', {})
+        except (OSError, ValueError, TypeError):
+            previous_mapping = {}
+        persisted_mapping = {
+            target: previous_mapping.get(current_source, current_source)
+            for target, current_source in mapping.items()
+        }
+
+        def remap(record):
+            players = record.get('players', {})
+            original = {slot: dict(players.get(slot) or {}) for slot in PLAYER_SLOTS}
+            for target, source in mapping.items():
+                players[target] = original[source]
+            players['upper'] = dict(players['N0'])
+            players['lower'] = dict(players['F0'])
+            return record
+
+        count = _rewrite_detection_records(detections_path, remap)
+        correction = {'mapping': persisted_mapping, 'time_sec': float(data.get('time_sec', 0)),
+                      'frame': frame, 'points': clicks, 'updated_at': time.time()}
+        (save_dir / 'identity_correction.json').write_text(
+            json.dumps(correction, ensure_ascii=False, indent=2), encoding='utf-8')
+    elif action == 'exclusion':
+        try:
+            polygon = [[float(point[0]), float(point[1])] for point in (data.get('points') or [])]
+        except (TypeError, ValueError, IndexError):
+            return jsonify({'error': '排除区域坐标格式错误'}), 400
+        if len(polygon) < 3 or any(x < 0 or y < 0 or x >= width or y >= height for x, y in polygon):
+            return jsonify({'error': '排除区域至少需要3个有效点'}), 400
+        zones_path = save_dir / 'person_exclusion_zones.json'
+        try:
+            zones = json.loads(zones_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError, TypeError):
+            zones = {'polygons': []}
+        zones.setdefault('polygons', []).append(polygon)
+        zones.update({'width': width, 'height': height, 'updated_at': time.time()})
+        zones_path.write_text(json.dumps(zones, ensure_ascii=False, indent=2), encoding='utf-8')
+
+        def exclude(record):
+            players = record.get('players', {})
+            for slot in PLAYER_SLOTS:
+                player = players.get(slot) or {}
+                point = player.get('image')
+                if point and _point_in_polygon(point, polygon):
+                    players[slot] = {'image': None, 'court': None, 'speed': None,
+                                     'predicted': False, 'hands': {'left': None, 'right': None}}
+            players['upper'] = dict(players.get('N0') or {})
+            players['lower'] = dict(players.get('F0') or {})
+            return record
+
+        count = _rewrite_detection_records(detections_path, exclude)
+        correction = {'polygon': polygon, 'zone_count': len(zones['polygons'])}
+    else:
+        return jsonify({'error': '未知校正类型'}), 400
+
+    _refresh_position_charts(save_dir, fps)
+    (save_dir / 'analysis_stale.json').write_text(
+        json.dumps({'reason': 'player_corrections_changed', 'time': time.time()}), encoding='utf-8')
+    return jsonify({'ok': True, 'action': action, 'records': count, 'correction': correction})
 
 
 @app.route('/api/upload', methods=['POST'])

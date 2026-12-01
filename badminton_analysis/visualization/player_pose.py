@@ -16,6 +16,7 @@ class PlayerPoseVisualizer:
         show_player_trajectories=True,
         show_performance_stats=False,
         court_filter_margin=0.75,
+        exclusion_zones=None,
     ):
         self.rtmpose_processor = rtmpose_processor or RTMPoseProcessor()
         self.show_skeletons = show_skeletons
@@ -26,6 +27,7 @@ class PlayerPoseVisualizer:
         self.track_ids = {}
         self.court_mapper = None
         self.court_filter_margin = court_filter_margin
+        self.exclusion_zones = list(exclusion_zones or [])
 
         self.skeleton_connections = [
             (5, 6),
@@ -193,6 +195,11 @@ class PlayerPoseVisualizer:
         return []
 
     def _is_on_court(self, image_point, court_mapper):
+        for polygon in self.exclusion_zones:
+            points = np.asarray(polygon, dtype=np.float32)
+            if len(points) >= 3 and cv2.pointPolygonTest(
+                    points, (float(image_point[0]), float(image_point[1])), False) >= 0:
+                return False
         if court_mapper is None:
             return True
         court_position = court_mapper.image_to_court(image_point)

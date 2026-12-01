@@ -43,6 +43,7 @@
   .tactical-layout{display:grid;grid-template-columns:minmax(0,2fr) minmax(320px,1fr);gap:14px;margin:14px 0}
   .replay-card,.tactical-card{background:#0b1220;border:1px solid var(--bor);border-radius:10px;padding:12px}
   .replay-card video{width:100%;display:block;background:#000}
+  .correction-box{margin-top:10px;padding:10px;background:#111b2e;border:1px solid var(--bor);border-radius:8px}.correction-box canvas{display:block;max-width:100%;margin-top:8px;border:1px solid var(--bor)}
   .tactical-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
   .stance-badge{font-size:1.25rem;font-weight:800;padding:6px 12px;border-radius:8px;border:2px solid var(--ye);color:var(--ye)}
   .stance-badge.frontback{border-color:#a78bfa;color:#c4b5fd}.stance-badge.side{border-color:#f59e0b;color:#fbbf24}
@@ -182,6 +183,20 @@
       <div class="replay-card">
         <div style="font-size:.8rem;color:var(--mu);margin-bottom:6px">战术回放</div>
         <video id="rvideo" controls></video>
+        <div class="correction-box">
+          <div style="font-size:.78rem;color:var(--mu);margin-bottom:5px">人物校正（请先暂停到四人清楚的一帧）</div>
+          <button class="btn2" onclick="startPlayerCorrection('identity')">依次指定 P1–P4</button>
+          <button class="btn2" onclick="startPlayerCorrection('exclusion')">绘制人物排除区域</button>
+          <button class="btn2" onclick="resetPlayerCorrections()">清除人物校正</button>
+          <span id="correction-saved" style="font-size:.75rem;color:var(--mu)"></span>
+          <div id="correction-editor" class="hidden">
+            <div id="correction-instruction" style="font-size:.8rem;color:var(--ye);margin-top:6px"></div>
+            <canvas id="correction-canvas" width="900" height="500"></canvas>
+            <button class="btn2" onclick="undoCorrectionPoint()">撤销一点</button>
+            <button class="btn2" onclick="cancelPlayerCorrection()">取消</button>
+            <button id="correction-save" onclick="savePlayerCorrection()">保存校正</button>
+          </div>
+        </div>
       </div>
       <div class="tactical-card">
         <div class="tactical-head">
@@ -232,6 +247,7 @@
 var selVideo = null, clicks = [], annoImg = null, sx = 1, sy = 1, annotationReference = [], inferredPending = false;
 var tacticalData = {records:[], snapshots:[], pairs:[], focusIds:[], fps:30, result:null};
 var tacticalAnimation = null;
+var correctionState={mode:null,points:[],scale:1,naturalWidth:0,naturalHeight:0,time:0};
 
 // ── Load videos ──
 function formatDuration(seconds) {
@@ -547,6 +563,10 @@ function showResults(r) {
   if (r.scatter) document.getElementById('rscatter').src = r.scatter+'?'+Date.now();
   renderExportList(r.exports||[]);
   loadTacticalResult(r);
+  var correctionNotes=[];
+  if(r.identity_correction)correctionNotes.push('已保存身份校正');
+  if((r.exclusion_zones||[]).length)correctionNotes.push('排除区域 '+r.exclusion_zones.length+' 个');
+  document.getElementById('correction-saved').textContent=correctionNotes.join(' · ');
   var controls = document.getElementById('heatmap-controls');
   var focusHtml = '';
   if (r.focuses && r.focuses.length) {
@@ -568,6 +588,42 @@ function showResults(r) {
     document.getElementById('rally-info').textContent = '';
     document.getElementById('btn-clip').disabled = true;
   }
+}
+
+function startPlayerCorrection(mode){
+  var video=document.getElementById('rvideo');
+  if(!video.videoWidth){alert('视频尚未加载完成');return;}
+  video.pause();correctionState={mode:mode,points:[],scale:Math.min(1,900/video.videoWidth),naturalWidth:video.videoWidth,naturalHeight:video.videoHeight,time:video.currentTime};
+  var canvas=document.getElementById('correction-canvas');canvas.width=Math.round(video.videoWidth*correctionState.scale);canvas.height=Math.round(video.videoHeight*correctionState.scale);
+  document.getElementById('correction-editor').classList.remove('hidden');
+  document.getElementById('correction-instruction').textContent=mode==='identity'?'请依次点击真实P1、P2、P3、P4；必须选择四人都清楚可见的帧':'沿裁判、场务或观众区域边缘点击至少3点，保存后区域内人物将被排除';
+  redrawCorrectionCanvas();
+}
+function correctionNaturalPoint(e){var c=document.getElementById('correction-canvas'),r=c.getBoundingClientRect();return[(e.clientX-r.left)*c.width/r.width/correctionState.scale,(e.clientY-r.top)*c.height/r.height/correctionState.scale];}
+document.getElementById('correction-canvas').onclick=function(e){if(!correctionState.mode)return;if(correctionState.mode==='identity'&&correctionState.points.length>=4)return;correctionState.points.push(correctionNaturalPoint(e));redrawCorrectionCanvas();};
+function redrawCorrectionCanvas(){
+  var c=document.getElementById('correction-canvas'),ctx=c.getContext('2d'),video=document.getElementById('rvideo');ctx.clearRect(0,0,c.width,c.height);ctx.drawImage(video,0,0,c.width,c.height);
+  var existing=((tacticalData.result||{}).exclusion_zones||[]);ctx.strokeStyle='rgba(248,113,113,.8)';ctx.lineWidth=2;existing.forEach(function(poly){ctx.beginPath();poly.forEach(function(p,i){var x=p[0]*correctionState.scale,y=p[1]*correctionState.scale;i?ctx.lineTo(x,y):ctx.moveTo(x,y);});ctx.closePath();ctx.stroke();});
+  var pts=correctionState.points,identity=correctionState.mode==='identity';if(pts.length){ctx.beginPath();pts.forEach(function(p,i){var x=p[0]*correctionState.scale,y=p[1]*correctionState.scale;i?ctx.lineTo(x,y):ctx.moveTo(x,y);});if(!identity&&pts.length>=3)ctx.closePath();ctx.strokeStyle=identity?'#38bdf8':'#f87171';ctx.lineWidth=3;ctx.stroke();}
+  pts.forEach(function(p,i){var x=p[0]*correctionState.scale,y=p[1]*correctionState.scale;ctx.fillStyle=identity?'#38bdf8':'#f87171';ctx.beginPath();ctx.arc(x,y,7,0,Math.PI*2);ctx.fill();ctx.fillStyle='#fff';ctx.font='bold 14px sans-serif';ctx.fillText(identity?'P'+(i+1):String(i+1),x+10,y-8);});
+  document.getElementById('correction-save').disabled=identity?pts.length!==4:pts.length<3;
+}
+function undoCorrectionPoint(){correctionState.points.pop();redrawCorrectionCanvas();}
+function cancelPlayerCorrection(){correctionState.mode=null;correctionState.points=[];document.getElementById('correction-editor').classList.add('hidden');}
+function savePlayerCorrection(){
+  if(!correctionState.mode)return;var btn=document.getElementById('correction-save');btn.disabled=true;btn.textContent='处理中...';
+  fetch('/api/player-corrections',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({video:selVideo,action:correctionState.mode,time_sec:correctionState.time,points:correctionState.points})})
+  .then(function(r){return r.json().then(function(d){if(!r.ok)throw new Error(d.error||'校正失败');return d;})})
+  .then(function(){btn.textContent='保存校正';cancelPlayerCorrection();return fetch('/api/results/'+encodeURIComponent(selVideo));})
+  .then(function(r){return r.json();}).then(showResults)
+  .catch(function(e){btn.textContent='保存校正';btn.disabled=false;alert(e.message);});
+}
+function resetPlayerCorrections(){
+  if(!confirm('确定恢复到首次人物校正前的数据吗？'))return;
+  fetch('/api/player-corrections',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({video:selVideo,action:'reset'})})
+  .then(function(r){return r.json().then(function(d){if(!r.ok)throw new Error(d.error||'恢复失败');return d;})})
+  .then(function(){return fetch('/api/results/'+encodeURIComponent(selVideo));}).then(function(r){return r.json();}).then(showResults)
+  .catch(function(e){alert(e.message);});
 }
 
 function renderExportList(files){

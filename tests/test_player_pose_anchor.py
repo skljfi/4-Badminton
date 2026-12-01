@@ -61,6 +61,12 @@ class PlayerPoseAnchorTest(unittest.TestCase):
         self.assertEqual(red_descriptor.shape, (128,))
         self.assertLess(float(np.dot(red_descriptor, blue_descriptor)), 0.2)
 
+    def test_exclusion_zone_rejects_sideline_person(self):
+        visualizer = PlayerPoseVisualizer(rtmpose_processor=object(),
+                                          exclusion_zones=[[[10, 10], [50, 10], [50, 50], [10, 50]]])
+        self.assertFalse(visualizer._is_on_court((30, 30), None))
+        self.assertTrue(visualizer._is_on_court((70, 70), None))
+
 
 if __name__ == '__main__':
     unittest.main()

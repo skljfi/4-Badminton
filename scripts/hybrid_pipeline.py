@@ -375,12 +375,6 @@ def main():
     final_video = output / f"detect_{video.stem}.mp4"
     render_shuttle(player_video, merged, final_video, source_width, source_height)
 
-    write_status(output, "visualize", 97, "正在生成热力图与散点图...")
-    if args.language == "en":
-        from badminton_analysis.visualization.player_positions_en import analyze_player_positions
-    else:
-        from badminton_analysis.visualization.player_positions_zh import analyze_player_positions
-    analyze_player_positions(str(merged), str(output / "position_visualizations"), fps=metadata["video"]["fps"])
     (output / 'analysis_stale.json').unlink(missing_ok=True)
     write_status(output, "done", 100, "混合分析完成")
 

@@ -165,17 +165,17 @@
     <div class="ph">📊 分析结果</div>
     <div id="rally-info" style="margin-bottom:8px;font-size:.85rem;color:var(--mu)"></div>
     <div style="margin-bottom:12px">
-      <select id="clip-mode">
-        <option value="highlights">集锦视频（合并）</option>
-        <option value="clips">单独回合视频</option>
+      <select id="clip-mode" onchange="updateClipModeLabel()">
+        <option value="highlights" selected>回合集锦（默认，仅生成1个视频）</option>
+        <option value="clips">逐回合单独导出（生成多个视频）</option>
       </select>
-      <select id="clip-source">
+      <select id="clip-source" onchange="renderExportList(exportFiles)">
         <option value="original">原始高清画面（推荐）</option>
         <option value="annotated">AI 战术成片（骨架 / 轨迹 / 小球场）</option>
         <option value="review">竖屏战术复盘（实例风格）</option>
       </select>
       <label style="font-size:.78rem;color:var(--mu);display:inline-flex;align-items:center;gap:5px"><input id="clip-overwrite" type="checkbox">覆盖该风格旧文件</label>
-      <button id="btn-clip" class="btn2" onclick="doClip()">✂️ 生成回合剪辑</button>
+      <button id="btn-clip" class="btn2" onclick="doClip()">✂️ 生成回合集锦</button>
       <span id="clip-status" style="font-size:.8rem;color:var(--mu);margin-left:8px"></span>
     </div>
     <div id="clip-list" style="margin-bottom:12px;font-size:.85rem"></div>
@@ -227,18 +227,6 @@
       <div style="display:flex;justify-content:space-between;font-size:.75rem;color:var(--mu);margin-bottom:5px"><span id="tactical-timeline-title">当前回合时间轴（点击可跳转）</span><span><i style="color:#8b5cf6">■</i> 前后站　<i style="color:#f59e0b">■</i> 左右站　│ 击球</span></div>
       <canvas id="tactical-timeline" width="1200" height="70"></canvas>
     </div>
-    <div id="heatmap-controls" class="selection hidden">
-      <div style="font-weight:600;margin-bottom:6px">选择要叠加的焦点</div>
-      <div id="focus-checks" style="display:flex;gap:12px;flex-wrap:wrap"></div>
-      <button class="btn2" onclick="selectAllFocuses(true)">全选</button>
-      <button class="btn2" onclick="selectAllFocuses(false)">清空</button>
-      <button onclick="composeHeatmap()">刷新实时预览</button>
-      <span id="heatmap-status" style="font-size:.8rem;color:var(--mu)"></span>
-    </div>
-    <div class="result-box">
-      <div><div style="font-size:.8rem;color:var(--mu);margin-bottom:4px">焦点热力图</div><img id="rheat" alt="热力图"></div>
-      <div><div style="font-size:.8rem;color:var(--mu);margin-bottom:4px">位置散点图</div><img id="rscatter" alt="散点图"></div>
-    </div>
   </div>
 </div>
 
@@ -248,6 +236,7 @@ var selVideo = null, clicks = [], annoImg = null, sx = 1, sy = 1, annotationRefe
 var tacticalData = {records:[], snapshots:[], pairs:[], focusIds:[], fps:30, result:null};
 var tacticalAnimation = null;
 var correctionState={mode:null,points:[],scale:1,naturalWidth:0,naturalHeight:0,time:0};
+var exportFiles=[];
 
 // ── Load videos ──
 function formatDuration(seconds) {
@@ -559,25 +548,12 @@ function showResults(r) {
     vid.src = r.output_video+'?'+Date.now();
     vid.load();
   }
-  if (r.heatmap) document.getElementById('rheat').src = r.heatmap+'?'+Date.now();
-  if (r.scatter) document.getElementById('rscatter').src = r.scatter+'?'+Date.now();
   renderExportList(r.exports||[]);
   loadTacticalResult(r);
   var correctionNotes=[];
   if(r.identity_correction)correctionNotes.push('已保存身份校正');
   if((r.exclusion_zones||[]).length)correctionNotes.push('排除区域 '+r.exclusion_zones.length+' 个');
   document.getElementById('correction-saved').textContent=correctionNotes.join(' · ');
-  var controls = document.getElementById('heatmap-controls');
-  var focusHtml = '';
-  if (r.focuses && r.focuses.length) {
-    for (var i=0;i<r.focuses.length;i++) {
-      var f=r.focuses[i];
-      focusHtml += '<label style="cursor:pointer"><input class="focus-check" type="checkbox" value="'+f.id+'" checked onchange="scheduleHeatmapPreview()"> '+f.label+'（'+f.samples+'帧）</label>';
-    }
-    document.getElementById('focus-checks').innerHTML=focusHtml;
-    controls.classList.remove('hidden');
-    syncHeatmapToPair();
-  } else controls.classList.add('hidden');
   var fmt = r.match_format || {};
   var fmtText = fmt.type === 'doubles' ? '双打' : (fmt.type === 'singles' ? '单打' : (fmt.type === 'solo' ? '单人' : '识别中'));
   var playerText = fmt.player_count ? ' · 自动识别 <b>'+fmt.player_count+'</b> 名球员（'+fmtText+'）' : '';
@@ -627,10 +603,13 @@ function resetPlayerCorrections(){
 }
 
 function renderExportList(files){
-  if(!files.length){document.getElementById('clip-list').innerHTML='';return;}
+  exportFiles=files||[];var styleMap={original:'01_original',annotated:'02_ai_annotated',review:'03_tactical_review_vertical'},selectedStyle=styleMap[document.getElementById('clip-source').value],selectedMode=document.getElementById('clip-mode').value==='highlights'?'highlights':'rallies';
+  files=exportFiles.filter(function(file){return file.style_id===selectedStyle&&file.mode===selectedMode;});
+  if(!files.length){document.getElementById('clip-list').innerHTML='<span style="color:var(--mu)">当前风格尚未生成</span>';return;}
   var groups={};files.forEach(function(file){var key=file.style||'其他';(groups[key]||(groups[key]=[])).push(file);});
   var html='';Object.keys(groups).forEach(function(style){html+='<div style="margin:6px 0"><b style="color:var(--mu)">'+style+'</b><div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:4px">';groups[style].forEach(function(file){html+='<a href="'+file.url+'" target="_blank" style="color:var(--ac);font-size:.8rem">📹 '+file.name+' ('+file.size_mb+'MB)</a>';});html+='</div></div>';});document.getElementById('clip-list').innerHTML=html;
 }
+function updateClipModeLabel(){var mode=document.getElementById('clip-mode').value;document.getElementById('btn-clip').textContent=mode==='highlights'?'✂️ 生成回合集锦':'✂️ 逐回合导出';renderExportList(exportFiles);}
 
 // ── Per-rally dynamic tactical replay ──
 function loadTacticalResult(result) {
@@ -653,9 +632,8 @@ function loadTacticalResult(result) {
   };
 }
 function applyTeamLayout(){var layout=document.getElementById('team-layout').value,map={'12-34':[['N0','N1'],['F0','F1']],'13-24':[['N0','F0'],['N1','F1']],'14-23':[['N0','F1'],['N1','F0']]};tacticalData.pairs=map[layout]||map['12-34'];var html='';tacticalData.pairs.forEach(function(pair,index){html+='<option value="'+index+'">同队：'+(tacticalData.focusMap[pair[0]]||pair[0])+' + '+(tacticalData.focusMap[pair[1]]||pair[1])+'</option>';});document.getElementById('team-pair').innerHTML=html;}
-function changeTeamLayout(save){applyTeamLayout();buildTacticalAnalysis();syncHeatmapToPair();if(save)fetch('/api/team-layout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({video:selVideo,layout:document.getElementById('team-layout').value})});}
-function syncHeatmapToPair(){var pair=tacticalData.pairs[Number(document.getElementById('team-pair').value)||0]||[];document.querySelectorAll('.focus-check').forEach(function(box){box.checked=pair.indexOf(box.value)>=0;});scheduleHeatmapPreview();}
-function changeTacticalPair(){buildTacticalAnalysis();syncHeatmapToPair();}
+function changeTeamLayout(save){applyTeamLayout();buildTacticalAnalysis();if(save)fetch('/api/team-layout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({video:selVideo,layout:document.getElementById('team-layout').value})});}
+function changeTacticalPair(){buildTacticalAnalysis();}
 function jumpToSelectedRally(){var r=tacticalData.rallies[Number(document.getElementById('tactical-rally').value)||0];if(r){document.getElementById('rvideo').currentTime=r.start_sec;updateTacticalReplay();}}
 function playerPoint(record,slot){var p=((record.players||{})[slot]||{}).court;return p&&p.length>=2?[Number(p[0]),Number(p[1])]:null;}
 function pointDistance(a,b){return Math.hypot(a[0]-b[0],a[1]-b[1]);}
@@ -726,33 +704,6 @@ function drawTacticalTimeline(currentTime){
   if(currentTime!==undefined&&currentTime>=r.start_sec&&currentTime<=r.end_sec){var cursor=(currentTime-r.start_sec)/duration*c.width;ctx.fillStyle='#38bdf8';ctx.fillRect(cursor-2,5,4,58);}
 }
 
-function selectAllFocuses(checked) {
-  var boxes=document.querySelectorAll('.focus-check');
-  for(var i=0;i<boxes.length;i++) boxes[i].checked=checked;
-  scheduleHeatmapPreview();
-}
-
-var heatmapTimer=null, heatmapRequestId=0;
-function scheduleHeatmapPreview(){
-  clearTimeout(heatmapTimer);
-  heatmapTimer=setTimeout(composeHeatmap,300);
-}
-
-function composeHeatmap() {
-  var selected=[];
-  var boxes=document.querySelectorAll('.focus-check:checked');
-  for(var i=0;i<boxes.length;i++) selected.push(boxes[i].value);
-  if(!selected.length){document.getElementById('heatmap-status').textContent='请至少选择一个焦点';return;}
-  var status=document.getElementById('heatmap-status');
-  var requestId=++heatmapRequestId;
-  status.textContent='实时预览更新中...';
-  fetch('/api/heatmap-compose',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({video:selVideo,focuses:selected})})
-  .then(function(r){return r.json().then(function(d){if(!r.ok)throw new Error(d.error||'生成失败');return d;})})
-  .then(function(d){if(requestId!==heatmapRequestId)return;document.getElementById('rheat').src=d.url+'?'+Date.now();status.textContent='实时预览已更新';})
-  .catch(function(e){if(requestId===heatmapRequestId)status.textContent='失败：'+e.message;});
-}
-
 function doClip() {
   if (!selVideo) return;
   var btn = document.getElementById('btn-clip');
@@ -762,13 +713,14 @@ function doClip() {
   var mode = document.getElementById('clip-mode').value;
   var source = document.getElementById('clip-source').value;
   var overwrite = document.getElementById('clip-overwrite').checked;
+  btn.textContent=mode==='highlights'?'生成集锦中...':'逐回合导出中...';
   var selectedPair=(tacticalData.pairs[Number(document.getElementById('team-pair').value)||0]||[]).join(',');
   var quality=((tacticalData.result||{}).pair_quality||{})[selectedPair];
-  if(source==='review'&&quality&&!quality.eligible){stat.textContent='无法生成：所选同队共同可见率仅 '+Math.round(quality.coverage*100)+'%，请改选识别更完整的同队或使用其他风格';btn.disabled=false;btn.textContent='✂️ 生成回合剪辑';return;}
+  if(source==='review'&&quality&&!quality.eligible){stat.textContent='无法生成：所选同队共同可见率仅 '+Math.round(quality.coverage*100)+'%，请改选识别更完整的同队或使用其他风格';btn.disabled=false;btn.textContent=mode==='highlights'?'✂️ 生成回合集锦':'✂️ 逐回合导出';return;}
   fetch('/api/clip', {method:'POST', headers:{'Content-Type':'application/json'},
     body:JSON.stringify({video:selVideo, mode:mode, style:source, overwrite:overwrite,pair:selectedPair})})
   .then(function(r){return r.json()}).then(function(d){
-    btn.textContent = '✂️ 生成回合剪辑';
+    btn.textContent = mode==='highlights'?'✂️ 生成回合集锦':'✂️ 逐回合导出';
     if (d.ok && d.clips) {
       var styleNames={original:'原始画面',annotated:'AI 标注',review:'竖屏战术复盘'};
       stat.textContent = (styleNames[d.style]||d.style)+'完成，共 '+d.clips.length+' 个文件'+(d.overwrite?'（已覆盖）':'（新增版本）');

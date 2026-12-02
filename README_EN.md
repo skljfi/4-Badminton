@@ -24,7 +24,7 @@ Video preview: `assets/demo_en.mp4`.
 - **2026-06-23**: Added automatic court boundary detection.
 - **2026-06-20**: Initial open-source release.
 - **2026-06-17**: Project documentation cleanup.
-- **Current version**: Supports player pose detection, shuttlecock detection, court coordinate mapping, trajectory statistics, heatmaps, scatter plots, and annotated video output.
+- **Current version**: Supports player pose detection, shuttlecock detection, court coordinate mapping, trajectory statistics, rally highlights, and annotated video output.
 - **Experimental features**: Hit-point analysis and stroke statistics are still under active iteration and are mainly intended for research and secondary development.
 
 ## 🔮 Roadmap
@@ -35,7 +35,7 @@ Video preview: `assets/demo_en.mp4`.
 - [x] Manual court annotation and court coordinate mapping
 - [x] Player movement trajectory, speed, distance, and rally statistics
 - [x] Chinese / English visualization text
-- [x] Heatmap, scatter plot, and detection data export
+- [x] Rally highlights and detection data export
 - [ ] More stable hit-point recognition
 - [ ] More accurate shuttlecock detection model
 - [ ] More complete stroke statistics
@@ -53,7 +53,6 @@ Video preview: `assets/demo_en.mp4`.
 - **Rally detection** - Detects rally start/end states from continuous court-view matching and records rally IDs in overlays and detection data.
 - **Motion statistics** - Computes movement distance, current speed, maximum speed, and rally counts.
 - **Visual output** - Generates annotated videos with skeletons, trajectories, statistics, and court trajectory overlays.
-- **Position charts** - Automatically generates player position heatmaps and scatter plots.
 - **Chinese / English display** - Switch visualization text with `--language zh/en`.
 - **Local execution** - Videos, models, and analysis outputs stay on your local machine.
 
@@ -170,7 +169,7 @@ Why four court points are required:
 
 - The four corners establish the mapping from image coordinates to standard badminton court coordinates.
 - Player filtering mainly depends on court coordinates, which helps remove spectators, referees, and people outside the court.
-- Upper/lower court player assignment, movement distance, speed, rally statistics, heatmaps, and scatter plots all depend on this mapping.
+- Upper/lower court player assignment, movement distance, speed, and rally statistics all depend on this mapping.
 - Rally detection uses court template matching: consecutive court-view frames start a rally, and consecutive non-court-view frames end it.
 - The pose ROI only reduces the inference area and improves speed. It is automatically expanded from the court area.
 - Shuttlecock detection still runs on the full frame, with basic filtering based on the horizontal court range plus padding.
@@ -216,7 +215,7 @@ RTMPose / RTMO modes:
 --player-stats true|false            Show player statistics, default true
 --performance-stats                  Print performance timings
 --save-images                        Save processed frame images
---visualize-positions true|false     Generate heatmaps and scatter plots, default true
+--visualize-positions true|false     Legacy position charts switch, default false
 --audio true|false                   Keep original video audio, default true
 --language {zh,en}                   Visualization language
 ```
@@ -229,15 +228,6 @@ Default output directory: `outputs/<video_name>/`.
 - `detections.jsonl`: per-frame detection records, including rally ID, players, hands, court coordinates, speed, and shuttlecock coordinates.
 - `detect_<video_name>.mp4`: annotated output video with skeletons, trajectories, statistics, and rally IDs.
 - `court_annotations.txt`: cached court annotation coordinates.
-- `position_visualizations/heatmaps/`: player position heatmaps.
-- `position_visualizations/scatter_plots/`: player position scatter plots.
-
-### Position Visualization Examples
-
-| Heatmap | Scatter Plot |
-| --- | --- |
-| ![Player position heatmap example](assets/match_heatmap_en.png) | ![Player position scatter plot example](assets/match_scatter_en.png) |
-
 ## 🧩 Project Structure
 
 ```text

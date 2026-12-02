@@ -170,9 +170,9 @@ def _rewrite_detection_records(path, transform):
 
 
 def _refresh_position_charts(save_dir, fps):
-    from badminton_analysis.visualization.player_positions_zh import analyze_player_positions
-    analyze_player_positions(str(save_dir / 'detections.jsonl'),
-                             str(save_dir / 'position_visualizations'), fps=fps)
+    # Position heatmaps/scatter plots were removed from the product UI. Keep
+    # this compatibility hook so existing correction calls stay lightweight.
+    return None
 
 
 def _result_payload(video_path):
@@ -199,11 +199,15 @@ def _result_payload(video_path):
     exports_root = save_dir / 'exports'
     if exports_root.exists():
         for path in sorted(exports_root.rglob('*.mp4'), key=lambda item: item.stat().st_mtime, reverse=True):
+            export_relative = path.relative_to(exports_root)
+            if not export_relative.parts or export_relative.parts[0].startswith('_'):
+                continue
             relative = path.relative_to(save_dir).as_posix()
-            style_dir = path.relative_to(exports_root).parts[0] if path.relative_to(exports_root).parts else ''
+            style_dir = export_relative.parts[0]
             export_files.append({
                 'name': path.name,
                 'style': style_labels.get(style_dir, style_dir),
+                'style_id': style_dir,
                 'mode': path.parent.name,
                 'size_mb': round(path.stat().st_size / 1024 / 1024, 1),
                 'url': f'/api/output/{stem}/{relative}?v={path.stat().st_mtime_ns}',
@@ -285,8 +289,8 @@ def _result_payload(video_path):
         'video_name': stem,
         'output_video': f'/api/output/{stem}/detect_{stem}.mp4',
         'detections': f'/api/output/{stem}/detections.jsonl',
-        'heatmap': f'/api/output/{stem}/position_visualizations/heatmaps/match_heatmap.png',
-        'scatter': f'/api/output/{stem}/position_visualizations/scatter_plots/match_scatter.png',
+        'heatmap': None,
+        'scatter': None,
         'preview': f'/api/output/{stem}/auto_court_preview.png',
         'rally_count': rally_count,
         'rallies': rallies,
@@ -747,7 +751,7 @@ def api_analyze():
             '--pose-family', pose_family,
             '--yolo-pose-model', str(WEIGHTS / 'yolo11n-pose.pt'),
             '--ball-model', str(WEIGHTS / 'yolo11s-ball.pt'),
-            '--visualize-positions', 'true',
+            '--visualize-positions', 'false',
             '--performance-stats',
         ]
 
@@ -1038,29 +1042,7 @@ def api_clip():
 
 @app.route('/api/heatmap-compose', methods=['POST'])
 def api_heatmap_compose():
-    data = request.get_json(silent=True) or {}
-    video_path = _video_path(data.get('video'))
-    if not video_path:
-        return jsonify({'error': '视频不存在'}), 404
-    focuses = data.get('focuses') or []
-    allowed = {'N0', 'N1', 'F0', 'F1'}
-    if not focuses or any(item not in allowed for item in focuses):
-        return jsonify({'error': '请至少选择一个有效焦点'}), 400
-    focuses = [slot for slot in ('N0', 'N1', 'F0', 'F1') if slot in focuses]
-    save_dir = OUTPUTS / video_path.stem
-    detections = save_dir / 'detections.jsonl'
-    if not detections.is_file():
-        return jsonify({'error': '分析数据不存在'}), 404
-    focus_key = '_'.join(focuses)
-    filename = f'custom_overlay_{focus_key}.png'
-    output = save_dir / 'position_visualizations' / 'heatmaps' / filename
-    cmd = [_venv_python, str(PROJECT_ROOT / 'scripts' / 'compose_heatmap.py'),
-           '--detections', str(detections), '--output', str(output), '--focuses', *focuses]
-    result = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace',
-                            cwd=str(PROJECT_ROOT), timeout=120)
-    if result.returncode != 0:
-        return jsonify({'error': (result.stderr or result.stdout or '热力图生成失败')[-1500:]}), 500
-    return jsonify({'ok': True, 'url': f'/api/output/{video_path.stem}/position_visualizations/heatmaps/{filename}'})
+    return jsonify({'error': '热力图和散点图功能已取消'}), 410
 
 
 @app.route('/api/output/<video_name>/<path:subpath>')

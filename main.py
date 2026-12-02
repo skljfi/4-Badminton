@@ -26,7 +26,7 @@ def main():
     parser.add_argument('--player-stats', choices=['true', 'false'], default='true', help='是否显示球员统计信息，默认 true')
     parser.add_argument('--save-images', action='store_true', default=False, help='保存处理后的图像')
     parser.add_argument('--performance-stats', action='store_true', default=True, help='显示性能统计信息')
-    parser.add_argument('--visualize-positions', choices=['true', 'false'], default='true', help='是否生成球员位置热力图和散点图，默认 true')
+    parser.add_argument('--visualize-positions', choices=['true', 'false'], default='false', help='旧版位置图开关，默认关闭')
     parser.add_argument('--audio', choices=['true', 'false'], default='true', help='是否保留原视频音频，默认 true')
     parser.add_argument('--language', default='zh', choices=['zh', 'en'], help='选择界面语言 (zh/en)')
     parser.add_argument('--analysis-mode', default='full', choices=['full', 'players', 'shuttle'],
@@ -43,11 +43,6 @@ def main():
     args = parser.parse_args()
 
     load_runtime_dependencies()
-
-    if args.language == 'en':
-        from badminton_analysis.visualization.player_positions_en import analyze_player_positions
-    else:
-        from badminton_analysis.visualization.player_positions_zh import analyze_player_positions
 
     system = BadmintonAnalysisSystem(
         args.video_path,
@@ -84,6 +79,10 @@ def main():
     system.process_video()
 
     if args.visualize_positions == 'true' and args.analysis_mode != 'shuttle':
+        if args.language == 'en':
+            from badminton_analysis.visualization.player_positions_en import analyze_player_positions
+        else:
+            from badminton_analysis.visualization.player_positions_zh import analyze_player_positions
         print("\n开始生成球员位置可视化...")
         analyze_player_positions(system.detections_path, os.path.join(system.save_dir, 'position_visualizations'), fps=system.fps)
         print("球员位置可视化完成")

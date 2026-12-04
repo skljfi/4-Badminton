@@ -340,7 +340,11 @@ def main():
     merge_records(players_dir / "players.jsonl", shuttle_dir / "shuttle.jsonl", merged)
     player_rally_data = json.loads((players_dir / "rally_segments.json").read_text(encoding="utf-8"))
     rallies = player_rally_data.get('rallies', [])
-    if template_mode == 'adaptive' or len(rallies) <= 1:
+    # Preserve court-view gaps (for example phone rotation or camera loss)
+    # whenever the player stage already found multiple valid segments. The
+    # previous adaptive-mode override replaced those gaps with contiguous
+    # scene cuts and made highlights nearly identical to the whole video.
+    if len(rallies) <= 1:
         cap = cv2.VideoCapture(str(video))
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
         source_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0

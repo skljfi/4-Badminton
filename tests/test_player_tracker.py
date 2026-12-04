@@ -169,18 +169,14 @@ class PlayerTrackerTest(unittest.TestCase):
         tracker.last_emitted_positions["N1"] = (80, 25)
         self.assertEqual(tracker._assign_region("upper", [(50, 25)]), {})
 
-    def test_long_static_track_is_filtered_as_off_court_person(self):
+    def test_long_static_player_remains_visible(self):
         tracker, writer = self.make_tracker()
         tracker.game_type = "doubles"
         total = int(tracker.fps * 2) + max(3, int(tracker.fps * .35)) + 2
         for frame in range(1, total + 1):
             tracker.update(frame, [(40, 25)], [0, 0], {}, {}, frame,
                            track_ids={25: 999})
-        self.assertIsNone(writer.records[-1]["players"]["N0"]["court"])
-        for frame in range(1, 13):
-            self.update(tracker, frame, [(25, 25), (70, 30), (30, 70), (75, 75)])
-        self.assertEqual(tracker.get_match_format()["type"], "doubles")
-        self.assertEqual(tracker.get_focus_label("F0"), "P3")
+        self.assertIsNotNone(writer.records[-1]["players"]["N0"]["court"])
 
 
 if __name__ == "__main__":

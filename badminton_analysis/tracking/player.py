@@ -38,7 +38,6 @@ class PlayerTracker:
         self.slot_track_id = {slot: None for slot in self.SLOT_NAMES}
         self.missing_frames = {slot: 0 for slot in self.SLOT_NAMES}
         self.last_emitted_positions = {slot: None for slot in self.SLOT_NAMES}
-        self.track_motion = {}
         mapping = output_mapping if isinstance(output_mapping, dict) else {}
         self.output_mapping = ({target: source for target, source in mapping.items()
                                 if target in self.SLOT_NAMES and source in self.SLOT_NAMES}
@@ -294,15 +293,6 @@ class PlayerTracker:
         players_record = self._initialize_player_record()
         upper, lower = [], []
         for point in centroids:
-            track_id = track_ids.get(point[1]) if track_ids else None
-            if track_id is not None:
-                motion = self.track_motion.setdefault(track_id, deque(maxlen=max(10, int(self.fps * 3))))
-                motion.append(tuple(point))
-                if len(motion) >= max(10, int(self.fps * 2)):
-                    xs = [position[0] for position in motion]
-                    ys = [position[1] for position in motion]
-                    if float(np.hypot(max(xs) - min(xs), max(ys) - min(ys))) < 18.0:
-                        continue
             court_position = self.court_mapper.image_to_court(point)
             if court_position is not None and len(court_position) >= 2:
                 raw_region = "upper" if float(court_position[1]) < 6.7 else "lower"
